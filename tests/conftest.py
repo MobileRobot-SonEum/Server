@@ -18,6 +18,7 @@ from app.services import LogMessageSender, LogTeacherNotifier
 
 TEACHER_KEY = "test-teacher-key"
 TEMI_KEY = "test-temi-key"
+TEMI_TEACHER_KEY = "test-temi-teacher-key"
 RULE_KEY = "test-rule-key"
 
 _ids = itertools.count(1)
@@ -64,6 +65,7 @@ def settings() -> Settings:
         child_llm=LLMSettings(base_url="http://localhost:11434/v1", model="test-child"),
         teacher_app_api_key=TEACHER_KEY,
         temi_api_key=TEMI_KEY,
+        temi_teacher_api_key=TEMI_TEACHER_KEY,
         rule_engine_api_key=RULE_KEY,
         mock_move_delay_s=0.0,
         db_path=":memory:",

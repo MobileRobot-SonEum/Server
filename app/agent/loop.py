@@ -4,6 +4,9 @@
 - 모델이 도구 없이 답하면: completed
 - 모델이 ask_teacher를 부르거나, 형식 오류·도구 실패가 반복되거나, 최대 단계에 닿으면: needs_teacher (교사에게 질문)
 - LLM 호출 자체가 실패하면: failed
+
+needs_teacher면 AgentResult.continuation에 그때까지의 대화와 질문을 담는다. 교사의 답과 함께
+run(answer, history=continuation)으로 부르면 같은 대화로 이어 간다 (보관은 sessions.TeacherSessions).
 """
 
 from __future__ import annotations
@@ -45,6 +48,8 @@ class AgentResult:
     model: str
     timed_out: bool = False
     emergency_redirect: bool = False  # 응급 지시라 규칙으로 안내만 하고 끝냄 (LLM 미호출)
+    # needs_teacher일 때만: 이어 가기용 대화 (마지막은 질문을 담은 assistant 메시지)
+    continuation: list[Message] | None = None
 
 
 class AgentRunner:
@@ -70,24 +75,29 @@ class AgentRunner:
         self.deadline_s = deadline_s
         self.emergency_rules = emergency_rules
 
-    async def run(self, instruction: str) -> AgentResult:
+    async def run(self, instruction: str, history: list[Message] | None = None) -> AgentResult:
+        """history가 있으면 앞 지시의 needs_teacher 대화를 이어 간다 (instruction = 교사의 답)."""
         trace = Trace()
         state = {"step": 0}
         try:
-            return await asyncio.wait_for(self._run(instruction, trace, state), timeout=self.deadline_s)
+            return await asyncio.wait_for(self._run(instruction, trace, state, history), timeout=self.deadline_s)
         except asyncio.TimeoutError:
             trace.add(state["step"], "timeout", deadline_s=self.deadline_s)
             trace.add(state["step"], "final", status="failed", answer=SLOW_MESSAGE, question=None)
             return AgentResult(status="failed", answer=SLOW_MESSAGE, question=None, trace=trace.steps,
                                steps=state["step"], model=self.llm.model, timed_out=True)
 
-    async def _run(self, instruction: str, trace: Trace, state: dict) -> AgentResult:
+    async def _run(self, instruction: str, trace: Trace, state: dict,
+                   history: list[Message] | None = None) -> AgentResult:
         tools = self.registry.openai_schemas(self.ctx.mode) + [ASK_TEACHER_TOOL]
-        messages: list[Message] = [
-            {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": instruction},
-        ]
-        trace.add(0, "instruction", mode=self.ctx.mode, text=instruction,
+        if history:
+            messages: list[Message] = [*history, {"role": "user", "content": instruction}]
+        else:
+            messages = [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": instruction},
+            ]
+        trace.add(0, "teacher_answer" if history else "instruction", mode=self.ctx.mode, text=instruction,
                   tools=[t["function"]["name"] for t in tools])
 
         # 응급 지시: LLM을 부르지 않고 규칙으로 안내 (설계 원칙 1)
@@ -106,8 +116,14 @@ class AgentRunner:
         def done(status: Status, answer: str, step: int, question: str | None = None,
                  timed_out: bool = False) -> AgentResult:
             trace.add(step, "final", status=status, answer=answer, question=question)
+            continuation = None
+            if status == "needs_teacher" and question:
+                # 질문을 평범한 assistant 문장으로 남긴다. 도구 호출 형식(ask_teacher)으로 두지 않아
+                # JSON 대체 경로·Gemini thought signature 등 모델별 형식과 상관없이 이어 갈 수 있다.
+                continuation = [*messages, {"role": "assistant", "content": question}]
             return AgentResult(status=status, answer=answer, question=question,
-                               trace=trace.steps, steps=step, model=self.llm.model, timed_out=timed_out)
+                               trace=trace.steps, steps=step, model=self.llm.model, timed_out=timed_out,
+                               continuation=continuation)
 
         for step in range(1, self.max_steps + 1):
             state["step"] = step
@@ -162,7 +178,7 @@ class AgentRunner:
 
             # 4) 도구 실행과 결과 확인
             messages.append(resp.assistant_message or _assistant_message(resp.content, resp.tool_calls))
-            for call in resp.tool_calls:
+            for i, call in enumerate(resp.tool_calls):
                 t0 = time.perf_counter()
                 result = await self.registry.execute(call.name, call.arguments, self.ctx)
                 retried = False
@@ -183,7 +199,14 @@ class AgentRunner:
                     "content": json.dumps(result.to_dict(), ensure_ascii=False),
                 })
                 if result.ask_teacher:
-                    # 목록 밖 장소·게임 등: 모델이 추측해서 이어가지 않게 바로 교사에게 묻는다
+                    # 목록 밖 장소·게임 등: 모델이 추측해서 이어가지 않게 바로 교사에게 묻는다.
+                    # 같은 응답의 남은 도구 호출은 실행하지 않았다고 기록해 둔다 (이어 갈 때 대화 형식이 맞도록)
+                    for skipped in resp.tool_calls[i + 1:]:
+                        messages.append({
+                            "role": "tool", "tool_call_id": skipped.id, "name": skipped.name,
+                            "content": json.dumps({"ok": False, "error": "교사 확인을 기다리느라 실행하지 않음"},
+                                                  ensure_ascii=False),
+                        })
                     return done("needs_teacher", result.ask_teacher, step, question=result.ask_teacher)
 
             if tool_failures >= self.max_tool_failures:

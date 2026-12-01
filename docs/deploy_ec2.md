@@ -161,7 +161,7 @@ Caddy는 80 포트로 Let's Encrypt 검증(HTTP-01)을 받아 인증서를 발�
 5. 서버를 띄웁니다.
    ```bash
    export DOMAIN=temi-daycare.duckdns.org
-   docker compose -f docker/compose.ec2.yml up -d --build
+   docker compose --env-file .env -f docker/compose.ec2.yml up -d --build
    docker compose -f docker/compose.ec2.yml logs caddy | grep -i "certificate obtained"   # 발급 확인
    curl https://temi-daycare.duckdns.org/health    # 학교·팀원 IP에서
    ```
@@ -201,7 +201,7 @@ nano .env        # 역할별 API 키(TEACHER_APP_API_KEY 등)를 새로 만든 �
 export DOMAIN=temi-daycare.duckdns.org             # 4-A에서 만든 DuckDNS 주소 (또는 4-B의 값)
 export OLLAMA_PULL_MODELS=qwen3:14b                # 비교 평가 때: qwen3:14b,qwen3.5:9b,gemma4:12b,exaone3.5:7.8b
 export GIT_COMMIT=$(git rev-parse --short HEAD)    # 평가 결과 파일에 코드 커밋을 남김
-docker compose -f docker/compose.ec2.yml up -d --build
+docker compose --env-file .env -f docker/compose.ec2.yml up -d --build
 
 docker compose -f docker/compose.ec2.yml logs -f ollama-init   # 모델 다운로드 진행 (처음 한 번, 수십 분)
 docker compose -f docker/compose.ec2.yml ps                    # 모두 healthy / exited(0) 확인
@@ -215,6 +215,8 @@ curl https://$DOMAIN/health                                     # 학교·팀원
 
 - **`.env` 주석은 줄 끝에 쓰지 말고 윗줄에 쓰세요.** `KEY=값  # 설명`처럼 쓰면 docker compose가 `# 설명`까지 값으로 읽는 경우가 있습니다. `.env.example`은 모두 윗줄 주석으로 바꿔 두었습니다.
 - **`.env`를 고친 뒤에는 `docker compose ... up -d`로 다시 만드세요.** `docker compose restart`는 `.env`를 다시 읽지 않습니다.
+- **`--env-file .env`를 꼭 붙이세요.** compose는 `${OLLAMA_NUM_PARALLEL}` 같은 값을 compose 파일 폴더(`docker/`)의 `.env`에서 찾습니다. 루트 `.env`의 `OLLAMA_*`·`DOMAIN`을 쓰려면 `docker compose --env-file .env -f docker/compose.ec2.yml up -d`로 실행합니다(서버 컨테이너 설정은 `env_file`로 따로 읽으므로 원래 적용됨).
+- **동시 처리(`OLLAMA_NUM_PARALLEL`, 기본 2)**: 교사·아이 모드가 같은 모델(qwen3:14b) 하나를 씁니다. 1이면 교사 지시가 여러 단계를 도는 동안 아이 대화가 줄 서서 기다리다 10초 제한에 걸려 대체 답변이 나갑니다. 2면 둘을 함께 처리합니다. 늘릴수록 KV 캐시만큼 GPU 메모리를 더 쓰므로 바꾼 뒤 `docker compose ... exec ollama ollama ps`에서 `100% GPU`인지 확인하세요(CPU로 일부 내려가면 크게 느려짐).
 - **results 폴더 권한**: 서버 컨테이너가 시작할 때 `/app/results`(호스트 `~/Server/results`)와 `/data`의 소유자를 컨테이너 사용자(uid 10001)로 맞춥니다. 예전처럼 `sudo chown`을 따로 할 필요는 없습니다. 호스트에서 결과 파일을 지우려면 `sudo rm`을 쓰세요.
 - **모델 상주(`OLLAMA_KEEP_ALIVE=-1`)**: 모델을 GPU에서 내리지 않아 첫 요청이 느려지는 일이 없습니다. 대신 GPU 메모리를 계속 차지하므로, 다른 모델을 시험할 때는 `OLLAMA_KEEP_ALIVE=30m docker compose ... up -d`처럼 바꾸거나 `docker compose ... exec ollama ollama stop <모델>`로 내립니다.
 - **시작 워밍업**: 서버가 시작하면서 Ollama 모델에 짧은 요청을 보내 GPU에 올립니다(최대 5분, 백그라운드). 인스턴스를 켠 직후 1~2분은 첫 요청이 느릴 수 있으니, 시연 전에 로그에서 "워밍업 완료"를 확인하세요.

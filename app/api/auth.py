@@ -1,8 +1,10 @@
 """클라이언트 역할별 API 키 (헤더 X-API-Key).
 
-- teacher_app: /agent/teacher, /approvals
-- temi:        /agent/child
-- rule_engine: /events
+- teacher_app:  /agent/teacher, /approvals, /alerts, /reports, /robot/*
+- temi:         /agent/child, /ws/temi
+- temi_teacher: temi 화면의 '선생님 AI'(앱에서 PIN 잠금). /agent/teacher, /robot/stop, /robot/jobs 조회만.
+                승인(/approvals)·알림·보고서는 교사 앱 전용이라 불가.
+- rule_engine:  /events
 """
 
 from __future__ import annotations
@@ -18,8 +20,8 @@ from app.config import Settings
 
 log = logging.getLogger(__name__)
 
-Role = Literal["teacher_app", "temi", "rule_engine"]
-ROLES: tuple[Role, ...] = ("teacher_app", "temi", "rule_engine")
+Role = Literal["teacher_app", "temi", "temi_teacher", "rule_engine"]
+ROLES: tuple[Role, ...] = ("teacher_app", "temi", "temi_teacher", "rule_engine")
 
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
@@ -28,6 +30,7 @@ def role_for_key(settings: Settings, key: str) -> Role | None:
     configured = {
         "teacher_app": settings.teacher_app_api_key,
         "temi": settings.temi_api_key,
+        "temi_teacher": settings.temi_teacher_api_key,
         "rule_engine": settings.rule_engine_api_key,
     }
     matched: Role | None = None
@@ -61,7 +64,8 @@ def check_auth_config(settings: Settings) -> None:
     if not settings.auth_enabled:
         log.warning("AUTH_ENABLED=false: API 키 검사를 끈 상태입니다. 공개된 서버에서는 절대 쓰지 마세요.")
         return
-    keys = [settings.teacher_app_api_key, settings.temi_api_key, settings.rule_engine_api_key]
+    keys = [settings.teacher_app_api_key, settings.temi_api_key, settings.temi_teacher_api_key,
+            settings.rule_engine_api_key]
     values = [k.get_secret_value() for k in keys if k is not None and k.get_secret_value()]
     missing = [r for r, k in zip(ROLES, keys) if k is None or not k.get_secret_value()]
     if missing:

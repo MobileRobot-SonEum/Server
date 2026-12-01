@@ -16,7 +16,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from app.config import LLMSettings, Settings
 from app.main import create_app
 
-from .conftest import TEACHER_KEY, TEMI_KEY, ScriptedLLM, call, text_reply, tools_reply
+from .conftest import TEACHER_KEY, TEMI_KEY, TEMI_TEACHER_KEY, ScriptedLLM, call, text_reply, tools_reply
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("fake_temi", ROOT / "scripts" / "fake_temi.py")
@@ -40,7 +40,8 @@ class LiveServer:
         settings = Settings(
             _env_file=None,
             teacher_llm=LLMSettings(model="t"), child_llm=LLMSettings(model="c"),
-            teacher_app_api_key=TEACHER_KEY, temi_api_key=TEMI_KEY, rule_engine_api_key="rule",
+            teacher_app_api_key=TEACHER_KEY, temi_api_key=TEMI_KEY, temi_teacher_api_key=TEMI_TEACHER_KEY,
+            rule_engine_api_key="rule",
             db_path=":memory:", log_level="WARNING",
             **({"control_ack_timeout_s": 1.0, "robot_executor": "control"} | settings_kw),
         )
@@ -91,10 +92,10 @@ async def stop_temi(temi, task):
         pass
 
 
-async def wait_job(client, job_id, statuses, timeout=5.0):
+async def wait_job(client, job_id, statuses, timeout=5.0, headers=None):
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
-        r = await client.get(f"/robot/jobs/{job_id}", headers={"X-API-Key": TEACHER_KEY})
+        r = await client.get(f"/robot/jobs/{job_id}", headers=headers or {"X-API-Key": TEACHER_KEY})
         if r.status_code == 200 and r.json()["status"] in statuses:
             return r.json()
         await asyncio.sleep(0.05)
@@ -331,3 +332,31 @@ def test_robot_stop_works_in_mock_mode():
         await stop_temi(a, ta)
     with LiveServer(robot_executor="mock") as live:
         asyncio.run(scenario(live))
+
+
+# --- temi_teacher (temi 화면의 '선생님 AI') ---
+
+def test_temi_teacher_can_stop_and_read_jobs(live):
+    async def scenario():
+        a, ta = await start_temi(live, device="temi-a", delay_s=0.1)
+        h = {"X-API-Key": TEMI_TEACHER_KEY}
+        async with httpx.AsyncClient(base_url=live.http) as client:
+            r = await client.post("/robot/stop", headers=h)
+            assert r.status_code == 200 and r.json()["all_acked"] is True
+            job_id = r.json()["results"][0]["job_id"]
+            job = await wait_job(client, job_id, {"completed"}, headers=h)
+            assert job["source_mode"] == "temi_teacher"
+            assert (await client.get("/robot/jobs", headers=h)).status_code == 200
+            # 교사 앱 전용 API는 막힘
+            assert (await client.get("/robot/devices", headers=h)).status_code == 403
+        await stop_temi(a, ta)
+    asyncio.run(scenario())
+
+
+def test_temi_teacher_key_cannot_open_command_channel(live):
+    async def scenario():
+        temi = FakeTemi(live.ws, TEMI_TEACHER_KEY, "temi-a")
+        with pytest.raises(InvalidStatus) as ei:
+            await temi.run_once()
+        assert ei.value.response.status_code == 403
+    asyncio.run(scenario())

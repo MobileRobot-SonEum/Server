@@ -16,6 +16,7 @@ from app.api.temi_ws import router as temi_ws_router
 from app.api.routes import router
 from app.config import Settings, get_settings, validate_child_llm_host
 from app.control import TemiHub
+from app.agent.sessions import TeacherSessions
 from app.data import StaticData
 from app.executors import ControlExecutor, MockRobotExecutor, RobotExecutor
 from app.llm import ChatLLM, OpenAICompatClient
@@ -109,6 +110,7 @@ def create_app(
     app.state.teacher_emergency_rules = teacher_emergency
     app.state.child_memory = memory or ChildConversationMemory(settings.child_memory_turns,
                                                               settings.child_memory_ttl_s)
+    app.state.teacher_sessions = TeacherSessions(settings.teacher_session_ttl_s, settings.teacher_session_max)
     app.state.services = {
         "repo": repo,
         "approvals": approvals,

@@ -1,7 +1,10 @@
 # EC2(g4dn, NVIDIA T4)용: Ollama(GPU) + 에이전트 서버 + Caddy(HTTPS)
 #
 #   cd ~/Server
-#   DOMAIN=temi-daycare.duckdns.org docker compose -f docker/compose.ec2.yml up -d --build
+#   DOMAIN=temi-daycare.duckdns.org docker compose --env-file .env -f docker/compose.ec2.yml up -d --build
+#
+# - `--env-file .env`: 아래 ${OLLAMA_...} 값을 저장소 루트 .env에서 읽는다. 이게 없으면 compose는
+#   docker/.env만 보므로 루트 .env의 OLLAMA_* 값이 적용되지 않는다(셸 환경변수는 그대로 적용).
 #
 # - Ollama 11434 포트는 호스트에 열지 않는다. 컨테이너 내부 네트워크(ollama:11434)로만 접근.
 # - 에이전트 서버 8000도 호스트에 열지 않는다. 밖에서는 Caddy(443)만 보인다.
@@ -21,6 +24,9 @@ services:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:--1}
       # T4 16GB: 한 번에 모델 하나 (교사·아이 공용 모델이면 충분)
       OLLAMA_MAX_LOADED_MODELS: "1"
+      # 같은 모델로 동시에 처리하는 요청 수. 교사 지시가 도는 중에도 아이 대화가 줄 서서 기다리지 않게 기본 2.
+      # 늘리면 KV 캐시(컨텍스트 x 수)만큼 GPU 메모리를 더 쓴다. 바꾼 뒤 `ollama ps`로 GPU 100% 확인
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
     deploy:
       resources:
         reservations:

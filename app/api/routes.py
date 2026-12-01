@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.agent.child import ChildAgent
 from app.agent.loop import AgentRunner
@@ -16,9 +16,16 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.post("/agent/teacher", response_model=AgentResponse, dependencies=[Depends(require_role("teacher_app"))])
-async def agent_teacher(req: TeacherRequest, request: Request) -> AgentResponse:
+@router.post("/agent/teacher", response_model=AgentResponse)
+async def agent_teacher(req: TeacherRequest, request: Request,
+                        role: str | None = Depends(require_role("teacher_app", "temi_teacher"))) -> AgentResponse:
     st = request.app.state
+    sessions = st.teacher_sessions
+    history = None
+    if req.session_id:
+        history = sessions.take(req.session_id, role)
+        if history is None:
+            raise HTTPException(404, "이어 갈 대화가 없거나 시간이 지나 사라졌습니다. 처음부터 다시 지시해 주세요.")
     ctx = ToolContext(executor=_bind(st.executor, None, TEACHER), data=st.data, mode=TEACHER, services=st.services)
     runner = AgentRunner(
         llm=st.teacher_llm,
@@ -30,13 +37,16 @@ async def agent_teacher(req: TeacherRequest, request: Request) -> AgentResponse:
         deadline_s=st.settings.agent_deadline_s,
         emergency_rules=st.teacher_emergency_rules,
     )
-    result = await runner.run(req.instruction)
-    log.info("teacher agent: status=%s steps=%d model=%s emergency=%s", result.status, result.steps,
-             result.model, result.emergency_redirect)
+    result = await runner.run(req.instruction, history=history)
+    session_id = None
+    if result.status == "needs_teacher" and result.continuation:
+        session_id = sessions.save(result.continuation, role)
+    log.info("teacher agent: role=%s status=%s steps=%d model=%s emergency=%s continued=%s", role, result.status,
+             result.steps, result.model, result.emergency_redirect, history is not None)
     return AgentResponse(
         status=result.status, answer=result.answer, question=result.question,
         steps=result.steps, model=result.model, timed_out=result.timed_out,
-        emergency_redirect=result.emergency_redirect, trace=result.trace,
+        emergency_redirect=result.emergency_redirect, session_id=session_id, trace=result.trace,
     )
 
 

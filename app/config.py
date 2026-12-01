@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     auth_enabled: bool = True
     teacher_app_api_key: SecretStr | None = None
     temi_api_key: SecretStr | None = None
+    # temi 화면의 '선생님 AI'(PIN 잠금)용: /agent/teacher, /robot/stop, /robot/jobs 조회만 (승인은 교사 앱 전용)
+    temi_teacher_api_key: SecretStr | None = None
     rule_engine_api_key: SecretStr | None = None
 
     # --- 에이전트 ---
@@ -88,6 +90,9 @@ class Settings(BaseSettings):
     llm_warmup_on_start: bool = True
     agent_deadline_s: float = 60.0  # 교사 지시 하나 전체 처리 상한. 넘으면 "응답이 늦어지고 있어요" failed
     child_deadline_s: float = 10.0  # 아이 모드 LLM 단계 상한. 넘으면 기본 답변
+    # needs_teacher 뒤 교사 답으로 이어 가기(session_id): 대화를 메모리에만 두고 이 시간(초)이 지나면 지운다
+    teacher_session_ttl_s: float = 600.0
+    teacher_session_max: int = 50  # 동시에 보관하는 대화 수 상한 (넘으면 오래된 것부터 지움)
 
     # --- 로봇 실행기 ---
     # mock: 가짜 실행기(기본, 테스트) / control: /ws/temi로 연결된 실제 temi에 명령. EXECUTOR로도 설정 가능

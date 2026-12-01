@@ -10,11 +10,13 @@
 | 서버 살아 있는지 확인 | HTTP GET | `/health` |
 | 아이 말 → 테미 답변 | HTTP POST | `/agent/child` |
 | 서버 → temi 동작 명령 (이동, 말하기, 게임 등) | WebSocket (temi가 먼저 접속) | `/ws/temi` → [control_protocol.md](control_protocol.md) |
+| temi 화면 '선생님 AI' (교사 지시) | HTTP POST / GET | `/agent/teacher`, `/robot/stop`, `/robot/jobs` (**temi_teacher 키**, 아래 절) |
 
 - 주소: `https://<서버 도메인>` (예: `https://temi-daycare.duckdns.org`). **HTTPS만 씁니다.** HTTP로 키를 보내지 마세요.
 - 문자 인코딩: UTF-8, `Content-Type: application/json`.
 - 인증: 모든 요청(`/health` 제외)에 헤더 `X-API-Key: <TEMI_API_KEY>`. 키는 팀에서 따로 전달합니다. 앱 코드나 저장소에 박아 넣지 말고 설정 화면이나 빌드 설정(local.properties 등)으로 넣으세요.
 - temi 키로 쓸 수 있는 것은 `/agent/child`와 `/ws/temi`뿐입니다. 다른 API는 403.
+- temi 화면의 '선생님 AI'는 **temi_teacher 키**(별도)를 씁니다. `/agent/teacher`, `/robot/stop`, `/robot/jobs` 조회만 됩니다. 승인(`/approvals`)·알림·보고서는 교사 앱 전용이라 403. 앱에서 PIN으로 잠그세요.
 
 ## GET /health
 
@@ -159,3 +161,42 @@ client.newCall(req).execute().use { res ->
     }
 }
 ```
+
+## temi '선생님 AI' (temi_teacher 키)
+
+temi 화면에서 교사가 지시하는 기능. 헤더 `X-API-Key: <TEMI_TEACHER_API_KEY>`. 이 키로 `/ws/temi`는 열 수 없습니다(명령 채널은 temi 키).
+
+| 용도 | 엔드포인트 | 비고 |
+| --- | --- | --- |
+| 교사 지시 | `POST /agent/teacher` | 응답 형식은 교사 앱과 같음. 지시 하나 최대 60초 → 읽기 타임아웃 75초 권장 |
+| 정지 | `POST /robot/stop` `{"device_id": "temi-classroom-1"}` | LLM 미경유. 생략하면 연결된 모든 temi. 작업 기록 `source_mode=temi_teacher` |
+| 로봇 작업 상태 | `GET /robot/jobs?device_id=…&limit=…`, `GET /robot/jobs/{job_id}` | 상태: sent → acked → completed / failed / rejected / ack_timeout / timeout / disconnected |
+
+### POST /agent/teacher
+
+```json
+{"instruction": "식탁으로 가서 간식 시간이라고 말해 줘"}
+```
+```json
+{"status": "completed", "answer": "식탁으로 가서 안내했어요.", "question": null, "steps": 3, "model": "qwen3:14b",
+ "timed_out": false, "emergency_redirect": false, "session_id": null,
+ "trace": [{"step": 1, "type": "tool", "name": "go_to", "arguments": {"location": "식탁"}, "ok": true,
+            "result": {"status": "started", "job_id": "…"}, "…": "…"}]}
+```
+
+- `status`: `completed` / `needs_teacher`(되묻기, `question`) / `failed`(`timed_out=true`면 '다시 시도').
+- `trace`의 `type: "tool"` 항목이 실행한 도구입니다(`name`, `arguments`, `ok`, `result`, `error`). 로봇 도구 결과의 `job_id`로 `/robot/jobs/{job_id}`를 조회하면 실제 동작 상태를 볼 수 있습니다(서버는 temi의 ack까지만 기다림).
+- `draft_parent_message` 결과는 '승인 대기'로 저장될 뿐 부모에게 바로 가지 않습니다. 승인은 교사 앱에서.
+- `emergency_redirect=true`: 응급 지시라 LLM 없이 비상 대응 안내만 했다는 뜻.
+
+### 되묻기 뒤 이어 가기 (`session_id`)
+
+`status`가 `needs_teacher`면 응답에 `session_id`가 옵니다. 교사의 답을 `instruction`에 넣어 그 값과 함께 보내면 앞 대화에 이어서 처리합니다.
+
+```json
+{"instruction": "식탁", "session_id": "3f2a…"}
+```
+
+- 대화는 서버 메모리에만 **10분**(`TEACHER_SESSION_TTL_S`) 보관하고, 서버가 재시작하면 사라집니다.
+- `session_id`는 **한 번만** 씁니다. 다시 `needs_teacher`가 되면 새 `session_id`가 옵니다.
+- 만든 키(역할)로만 이어 갈 수 있습니다. 없거나 만료되면 **404** → 화면에서 "처음부터 다시 지시해 주세요".

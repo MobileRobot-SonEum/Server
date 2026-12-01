@@ -16,6 +16,8 @@ from .schemas import (AckIn, AlertOut, ApprovalOut, ApproveIn, EventIn, EventOut
 
 router = APIRouter()
 teacher_only = [Depends(require_role("teacher_app"))]
+# temi 화면의 '선생님 AI'(temi_teacher)도 쓸 수 있는 것: 정지, 로봇 작업 조회
+teacher_or_temi = [Depends(require_role("teacher_app", "temi_teacher"))]
 
 
 # ------------------------------------------------------------------ events
@@ -92,14 +94,14 @@ async def get_report(report_id: int, request: Request) -> ReportOut:
 
 
 # ------------------------------------------------------------------ robot jobs (서버 → temi 명령 기록)
-@router.get("/robot/jobs", response_model=list[RobotJobOut], dependencies=teacher_only)
+@router.get("/robot/jobs", response_model=list[RobotJobOut], dependencies=teacher_or_temi)
 async def list_robot_jobs(request: Request, status_: str | None = Query(None, alias="status"),
                           device_id: str | None = None, limit: int = Query(50, ge=1, le=500)) -> list[RobotJobOut]:
     repo = request.app.state.services["repo"]
     return [RobotJobOut(**j) for j in repo.list_jobs(status=status_, device_id=device_id, limit=limit)]
 
 
-@router.get("/robot/jobs/{job_id}", response_model=RobotJobOut, dependencies=teacher_only)
+@router.get("/robot/jobs/{job_id}", response_model=RobotJobOut, dependencies=teacher_or_temi)
 async def get_robot_job(job_id: str, request: Request) -> RobotJobOut:
     j = request.app.state.services["repo"].get_job(job_id)
     if j is None:
@@ -112,9 +114,10 @@ async def list_temi_devices(request: Request) -> list[TemiDeviceOut]:
     return [TemiDeviceOut(**d) for d in request.app.state.temi_hub.connected_devices()]
 
 
-@router.post("/robot/stop", response_model=RobotStopOut, dependencies=teacher_only)
-async def robot_stop(request: Request, body: RobotStopIn | None = None) -> RobotStopOut:
-    """교사 앱 정지 버튼. LLM을 거치지 않고 바로 stop 명령을 보낸다 (실행기 mock/control과 상관없이).
+@router.post("/robot/stop", response_model=RobotStopOut)
+async def robot_stop(request: Request, body: RobotStopIn | None = None,
+                     role: str | None = Depends(require_role("teacher_app", "temi_teacher"))) -> RobotStopOut:
+    """교사 앱·temi '선생님 AI' 정지 버튼. LLM을 거치지 않고 바로 stop 명령을 보낸다 (실행기 mock/control과 상관없이).
 
     device_id가 없으면 연결된 모든 temi에. 대상 temi가 연결돼 있지 않으면 409.
     """
@@ -133,7 +136,7 @@ async def robot_stop(request: Request, body: RobotStopIn | None = None) -> Robot
 
     async def stop_one(device_id: str) -> RobotStopResult:
         try:
-            job = await hub.send_command(device_id, "stop", {}, source_mode="teacher_app")
+            job = await hub.send_command(device_id, "stop", {}, source_mode=role or "teacher_app")
             return RobotStopResult(device_id=device_id, ok=True, job_id=job["id"], status=job["status"])
         except AckTimeout as e:
             return RobotStopResult(device_id=device_id, ok=False, status="ack_timeout", error=str(e))

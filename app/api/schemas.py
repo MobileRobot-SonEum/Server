@@ -7,6 +7,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 class TeacherRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=2000, examples=["간식 시간이야. 식당으로 가서 햇살반 간식 배부 시작해 줘"])
+    # 앞 응답이 needs_teacher였으면 그 session_id와 함께 교사의 답을 instruction에 넣어 보낸다 (10분 안)
+    session_id: str | None = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class AgentResponse(BaseModel):
@@ -17,6 +19,8 @@ class AgentResponse(BaseModel):
     model: str
     timed_out: bool = False  # 시간 초과로 failed면 true (교사 앱이 '다시 시도' 버튼에 쓸 수 있음)
     emergency_redirect: bool = False  # 응급 지시라 비상 버튼·현장 대응을 안내함 (교사 앱이 비상 기능을 띄울 수 있음)
+    # needs_teacher일 때만: 교사의 답을 이 값과 함께 보내면 같은 대화로 이어 간다 (메모리에만, 10분 뒤 만료)
+    session_id: str | None = None
     trace: list[dict[str, Any]]
 
 
