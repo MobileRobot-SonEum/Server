@@ -1,12 +1,12 @@
 {
-  "_notice": "장소 대응표. name=교사·LLM·도구에 보이는 한국어 이름, temi=temi 앱에 저장한 위치 이름(go_to로 보낼 값, 대소문자 무시), desc=설명(LLM에 힌트로 보여 줌, 선택). temi에 아직 저장하지 않은 장소는 /health의 locations_missing에 나옵니다. temi 이름은 temi에 위치를 저장한 뒤 실제 이름으로 고치세요.",
+  "_notice": "장소 대응표. name=교사·LLM·도구에 보이는 한국어 이름, temi=temi 앱에 저장한 위치 이름(go_to로 보낼 값, 대소문자 무시), desc=설명(LLM에 힌트로 보여 줌, 선택), aliases=음성 인식이 자주 잘못 적는 말(정확히 같으면 그 장소, 선택). temi에 아직 저장하지 않은 장소는 /health의 locations_missing에 나옵니다. temi 이름은 temi에 위치를 저장한 뒤 실제 이름으로 고치세요.",
   "locations": [
     {"name": "햇살반", "temi": "햇살반", "desc": "햇살반 교실"},
     {"name": "별빛반", "temi": "별빛반", "desc": "별빛반 교실"},
     {"name": "식당", "temi": "식당", "desc": "간식·점심 먹는 곳"},
     {"name": "놀이방", "temi": "놀이방", "desc": "블록 코너"},
     {"name": "현관", "temi": "현관", "desc": "등원·하원하는 곳"},
-    {"name": "교사실", "temi": "교사실", "desc": "교사 책상"},
+    {"name": "교사실", "temi": "교사실", "desc": "교사 책상", "aliases": ["조사실"]},
     {"name": "충전기", "temi": "home base", "desc": "temi 충전 위치"}
   ]
 }

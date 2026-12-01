@@ -21,6 +21,8 @@ class Place:
     name: str
     temi: str
     desc: str = ""
+    # 음성 인식이 자주 잘못 적는 말 (예: 교사실 ← "조사실"). 정확히 같으면 이 장소로 본다
+    aliases: tuple[str, ...] = ()
 
 
 def parse_places(raw: list) -> list[Place]:
@@ -33,11 +35,16 @@ def parse_places(raw: list) -> list[Place]:
             p = Place(item.strip(), item.strip())
         else:
             name = str(item["name"]).strip()
-            p = Place(name, str(item.get("temi") or name).strip(), str(item.get("desc") or "").strip())
+            aliases = tuple(a for a in (str(x).strip() for x in item.get("aliases") or []) if a)
+            p = Place(name, str(item.get("temi") or name).strip(), str(item.get("desc") or "").strip(), aliases)
         if not p.name or not p.temi:
             raise ValueError(f"locations.json: 이름이 빈 장소가 있습니다: {item!r}")
         if p.name in seen_names or p.temi.lower() in seen_temi:
             raise ValueError(f"locations.json: 이름이 겹칩니다: {p.name} / {p.temi}")
+        for a in p.aliases:
+            if a in seen_names:
+                raise ValueError(f"locations.json: 별칭 '{a}'이(가) 다른 장소 이름·별칭과 겹칩니다")
+            seen_names.add(a)
         seen_names.add(p.name)
         seen_temi.add(p.temi.lower())
         out.append(p)
@@ -68,10 +75,13 @@ class StaticData:
         )
 
     def place(self, name: str) -> Place | None:
-        """한국어 이름으로 찾고, 없으면 설명(desc)이 정확히 같은 장소."""
+        """한국어 이름 → 별칭(음성 인식 오인식) → 설명(desc)이 정확히 같은 장소 순으로 찾는다."""
         name = name.strip()
         for p in self.places:
             if p.name == name:
+                return p
+        for p in self.places:
+            if name in p.aliases:
                 return p
         for p in self.places:
             if p.desc and p.desc == name:

@@ -41,6 +41,7 @@ GET /health
 
 - `status`가 `ok`이면 정상입니다. 응답이 없거나 5xx면 서버 문제입니다.
 - `temi_connected`: 지금 명령 채널(`/ws/temi`)에 붙어 있는 temi의 `device_id` 목록.
+- `locations_missing`: temi별로 장소 대응표(`app/data/locations.json`)에는 있지만 그 temi에 저장되지 않은 장소 `[{"name": "놀이방", "temi": "playroom"}]`. `null`이면 아직 모름(hello 전, temi 준비 전). temi에서 `temi` 이름으로 위치를 저장하거나 대응표를 고치세요.
 
 ## POST /agent/child
 
@@ -188,6 +189,7 @@ temi 화면에서 교사가 지시하는 기능. 헤더 `X-API-Key: <TEMI_TEACHE
 - `trace`의 `type: "tool"` 항목이 실행한 도구입니다(`name`, `arguments`, `ok`, `result`, `error`). 로봇 도구 결과의 `job_id`로 `/robot/jobs/{job_id}`를 조회하면 실제 동작 상태를 볼 수 있습니다(서버는 temi의 ack까지만 기다림).
 - `draft_parent_message` 결과는 '승인 대기'로 저장될 뿐 부모에게 바로 가지 않습니다. 승인은 교사 앱에서.
 - `emergency_redirect=true`: 응급 지시라 LLM 없이 비상 대응 안내만 했다는 뜻.
+- `stopped=true`: 처리 중에 정지(`/robot/stop`, 교사 앱 정지 포함)가 와서 멈췄다는 뜻(`status=failed`). 정지 뒤로는 로봇 명령을 보내지 않았습니다. 새 지시는 정상 동작합니다.
 
 ### 되묻기 뒤 이어 가기 (`session_id`)
 

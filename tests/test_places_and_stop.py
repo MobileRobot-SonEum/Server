@@ -222,3 +222,34 @@ def test_stop_cancels_mock_mode_agent_and_reports_stopped(client, teacher_llm, a
     assert body["status"] == "failed" and body["stopped"] is True and "정지" in body["answer"]
     assert [s["name"] for s in body["trace"] if s["type"] == "tool"] == ["speak"]  # 앞 단계 기록은 남음
     assert any(s["type"] == "stopped" for s in body["trace"])
+
+
+# --- 음성 인식 오인식 (별칭) ---
+
+def test_alias_maps_to_place():
+    d = StaticData(places=parse_places([{"name": "교사실", "temi": "교사실", "aliases": ["조사실"]}, "놀이방"]))
+    assert d.place("조사실").name == "교사실"
+    assert d.place("조사 실") is None  # 정확히 같을 때만
+
+
+def test_alias_must_not_clash_with_names():
+    with pytest.raises(ValueError):
+        parse_places([{"name": "교사실", "temi": "a", "aliases": ["놀이방"]}, {"name": "놀이방", "temi": "b"}])
+
+
+def test_shipped_table_has_observed_misrecognition():
+    assert StaticData.load().place("조사실").name == "교사실"
+
+
+def test_misheard_place_goes_via_alias(client, teacher_llm, executor):
+    teacher_llm.script += [tools_reply(call("go_to", location="조사실")), text_reply("교사실로 갑니다")]
+    body = client.post("/agent/teacher", json={"instruction": "조사실로 가줘"},
+                       headers={"X-API-Key": TEACHER_KEY}).json()
+    assert body["status"] == "completed" and executor.current_location == "교사실"
+
+
+def test_unknown_similar_place_asks_with_suggestion(client, teacher_llm, executor):
+    teacher_llm.script.append(tools_reply(call("go_to", location="교사싱")))
+    body = client.post("/agent/teacher", json={"instruction": "교사싱으로 가줘"},
+                       headers={"X-API-Key": TEACHER_KEY}).json()
+    assert body["status"] == "needs_teacher" and "혹시 교사실" in body["question"] and body["session_id"]

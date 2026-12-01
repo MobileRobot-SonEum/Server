@@ -167,7 +167,9 @@ def test_prompt_includes_locations_and_games(executor, data):
     llm = ScriptedLLM([text_reply("네")])
     run(llm, executor, data)
     system = llm.requests[0]["messages"][0]["content"]
-    assert "놀이방" in system and "숨바꼭질" in system and "목록에 없는 장소·게임을 말하면 실행하지 말고" in system
+    assert "놀이방" in system and "숨바꼭질" in system and "목록에 없는 게임을 말하면 실행하지 말고" in system
+    # 음성 인식 오인식: 장소는 들은 그대로 go_to → 서버가 바꾸거나 되묻는다
+    assert "들은 그대로 go_to를 호출한다" in system
 
 
 def test_connection_error_is_not_timeout(executor, data):

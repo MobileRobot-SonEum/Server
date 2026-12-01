@@ -37,9 +37,22 @@ X-Device-Id: temi-classroom-1     (장치 ID: 영문·숫자·.·_·- 1~64자, /
 2. temi → 서버: `hello` (권장)
    ```json
    {"type": "hello", "id": "e5f6a7b8", "device_id": "temi-classroom-1", "app_version": "1.0.3", "protocol": 1,
-    "locations": ["햇살반", "별빛반", "식당", "놀이방", "현관", "교사실", "충전기"]}
+    "robot_ready": true, "locations": ["home base", "playroom", "식당"]}
    ```
-   `locations`는 temi에 저장된 위치 이름(`Robot.getInstance().getLocations()`). 서버 목록과 다르면 서버 로그에 경고가 남습니다.
+   - `locations`는 temi에 저장된 위치 이름(`Robot.getInstance().getLocations()`). 서버는 **장소 대응표**(`app/data/locations.json`의 `temi` 이름, 대소문자 무시)와 비교해 temi에 없는 장소를 경고 로그와 `/health`의 `locations_missing`으로 알리고, 그 장소로는 `go_to`를 보내지 않습니다(교사에게 되물음).
+   - `robot_ready: false`이거나 `robot_ready` 없이 빈 목록이면 "아직 모름"으로 봅니다(temi 연결 전에는 목록이 비어 있음).
+   - temi가 준비되거나 위치 목록이 바뀌면 **다시 보내도 됩니다**(마지막 hello 기준).
+
+### 장소 이름 (대응표)
+
+LLM·교사에게는 한국어 이름(`name`)만 보이고, 서버가 `go_to` 명령을 보낼 때 temi 저장 이름(`temi`)으로 바꿉니다. 그래서 `command.args.location`에는 **temi에 저장된 이름**이 옵니다.
+
+```json
+{"name": "놀이방", "temi": "playroom", "desc": "블록 코너"}
+{"name": "교사실", "temi": "교사실", "desc": "교사 책상", "aliases": ["조사실"]}
+```
+
+`aliases`는 음성 인식이 자주 잘못 적는 말입니다. 정확히 같으면 그 장소로 봅니다. 잘못 들린 말을 발견하면 여기에 추가하세요.
 
 ## 메시지 공통 규칙
 
@@ -186,7 +199,9 @@ Content-Type: application/json
 
 - 여러 대에 보낼 때는 동시에 보내므로 응답은 최대 약 5초(ack 대기) 안에 옵니다.
 - 실행기가 `mock`이어도 연결된 temi에는 보냅니다(안전 우선).
-- temi 쪽 처리는 일반 `stop`과 같습니다: 바로 멈추고, 큐를 비우고, `result`를 보냅니다. 작업 기록의 `source_mode`는 `teacher_app`입니다.
+- temi 쪽 처리는 일반 `stop`과 같습니다: 바로 멈추고, 큐를 비우고, `result`를 보냅니다. 작업 기록의 `source_mode`는 `teacher_app`(temi '선생님 AI'의 temi_teacher 키면 `temi_teacher`)입니다.
+- **정지 번호(stop epoch):** stop 명령을 보내기 전에 서버가 그 temi(생략하면 전체)의 정지 번호를 올리고 **진행 중인 교사 에이전트 실행을 취소**합니다. 취소된 `/agent/teacher` 응답은 `status: "failed"`, `stopped: true`입니다. 정지 전에 시작한 실행은 그 뒤 로봇 명령을 보내지 않습니다. 새 지시는 정상 동작합니다. temi가 연결돼 있지 않아 409여도 에이전트 취소는 됩니다.
+- 에이전트가 교사 지시로 부르는 `stop` 도구도 정지 번호를 올리고 **다른** 교사 에이전트 실행을 취소합니다(자기 자신은 이어서 진행: "멈추고 충전기로 가").
 
 ## 교사 앱에서 결과 보기
 

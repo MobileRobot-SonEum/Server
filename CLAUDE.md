@@ -63,6 +63,10 @@
 
 - **temi '선생님 AI'·이어 가기(2026-12-01)**: 역할 `temi_teacher`(키 `TEMI_TEACHER_API_KEY`) 추가 → `/agent/teacher`, `/robot/stop`(source_mode=`temi_teacher`), `/robot/jobs` 조회만. `/approvals`·`/alerts`·`/reports`·`/robot/devices`·`/ws/temi`는 불가(앱에서 PIN 잠금). `/agent/teacher`가 needs_teacher면 `session_id` 반환 → 교사의 답을 `{instruction, session_id}`로 보내면 이어 감(`app/agent/sessions.py`, 메모리만, `TEACHER_SESSION_TTL_S`=600, 한 번 쓰면 사라짐, 만든 역할만, 없으면 404). 질문은 평범한 assistant 문장으로 대화에 남김(모델 형식 무관). compose에 `OLLAMA_NUM_PARALLEL`(기본 2) — **루트 .env를 compose 치환에 쓰려면 `--env-file .env` 필수**(compose는 docker/.env만 봄, 실측).
 
+- **장소 대응표·정지 번호·thinking 기본값(2026-12-01)**: `app/data/locations.json`은 `{name, temi, desc}` 목록(`StaticData.places`, `parse_places`; 문자열만 있으면 name=temi). LLM·도구에는 한국어 name만(desc는 프롬프트 힌트·get_locations의 descriptions, 설명과 정확히 같으면 그 장소로), `ControlExecutor`가 go_to를 보낼 때 temi 이름으로 변환. temi hello(`locations`, `robot_ready`)를 대응표와 비교(대소문자 무시) → 경고 로그·`/health.locations_missing`, 없는 장소는 보내지 않고 ask_teacher. 정지 번호: `TemiHub.stop_requested`(/robot/stop은 409여도 먼저, 교사 도구 stop은 자기 실행 제외)가 번호를 올리고 `AgentRun` 취소 → `/agent/teacher`는 `stopped=true`·failed(앞 단계 trace 유지), `ControlExecutor`는 `stopped_since`면 명령 안 보냄(`ExecResult.stopped` → 루프 즉시 종료). mock 실행기는 취소만. `CHILD_LLM__REASONING_EFFORT`는 env에 없으면 none(일부만 적어도 child 기본 none·10초 유지), qwen3 계열인데 비어 있으면 시작 시 경고(`warn_thinking_models`, 교사 포함).
+
+- **음성 오인식 대응(2026-12-01)**: temi 음성 인식(Google 클라우드, 힌트 API 없음)이 장소를 잘못 적음(교사실 → "조사실", 실기기 관찰). 장소 대응표에 `aliases`(정확히 같으면 그 장소, 이름·별칭끼리 겹치면 시작 거부). 프롬프트: 장소로 가라는 지시는 목록에 없어도 들은 그대로 go_to → 서버가 별칭으로 바꾸거나 "혹시 ~인가요?"로 되묻기(비슷하다고 자동 이동은 안 함: 놀이터→놀이방 같은 오작동 방지). 게임은 기존대로 목록 밖이면 ask_teacher.
+
 ## 진행 상황
 - [x] 1단계: 저장소 준비, LLM 클라이언트, 에이전트 루프, 가짜 실행기, `/agent/teacher`, `/health`, 역할별 API 키, 테스트
 - [x] 2단계: 아이 모드(`/agent/child`), SQLite 저장소, 승인 흐름(`/approvals`), `/events` + 해제 시 보고서 자동 초안, `/alerts`, `/reports`, 도구 3개 추가
