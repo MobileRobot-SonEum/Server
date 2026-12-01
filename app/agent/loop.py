@@ -15,7 +15,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from app.llm import ChatLLM, LLMError, Message, ToolCall, ToolFormatError
 from app.safety.plaintext import has_foreign_script, to_plain_text
@@ -27,6 +27,7 @@ from .registry import ToolContext, ToolRegistry
 Status = Literal["completed", "needs_teacher", "failed"]
 
 SLOW_MESSAGE = "응답이 늦어지고 있어요. 다시 시도해 주세요."
+STOPPED_MESSAGE = "선생님이 정지해서 지시를 멈췄어요. 남은 동작은 하지 않았어요."
 
 
 @dataclass
@@ -50,6 +51,7 @@ class AgentResult:
     emergency_redirect: bool = False  # 응급 지시라 규칙으로 안내만 하고 끝냄 (LLM 미호출)
     # needs_teacher일 때만: 이어 가기용 대화 (마지막은 질문을 담은 assistant 메시지)
     continuation: list[Message] | None = None
+    stopped: bool = False  # 선생님 정지(/robot/stop 등)로 중간에 멈춤 (status=failed)
 
 
 class AgentRunner:
@@ -64,6 +66,7 @@ class AgentRunner:
         max_format_errors: int = 2,
         deadline_s: float | None = 60.0,  # 지시 하나 전체 처리 시간 상한
         emergency_rules: TeacherEmergencyRules | None = None,
+        stopped: Callable[[], bool] | None = None,  # 선생님이 정지했는지 (취소됐을 때 정지 결과로 끝낼지 판단)
     ):
         self.llm = llm
         self.registry = registry
@@ -74,6 +77,7 @@ class AgentRunner:
         self.max_format_errors = max_format_errors
         self.deadline_s = deadline_s
         self.emergency_rules = emergency_rules
+        self.stopped = stopped
 
     async def run(self, instruction: str, history: list[Message] | None = None) -> AgentResult:
         """history가 있으면 앞 지시의 needs_teacher 대화를 이어 간다 (instruction = 교사의 답)."""
@@ -81,6 +85,14 @@ class AgentRunner:
         state = {"step": 0}
         try:
             return await asyncio.wait_for(self._run(instruction, trace, state, history), timeout=self.deadline_s)
+        except asyncio.CancelledError:
+            # 선생님 정지로 취소된 경우만 결과로 끝낸다 (그 밖의 취소는 그대로 전달)
+            if self.stopped is None or not self.stopped():
+                raise
+            trace.add(state["step"], "stopped", by="teacher")
+            trace.add(state["step"], "final", status="failed", answer=STOPPED_MESSAGE, question=None)
+            return AgentResult(status="failed", answer=STOPPED_MESSAGE, question=None, trace=trace.steps,
+                               steps=state["step"], model=self.llm.model, stopped=True)
         except asyncio.TimeoutError:
             trace.add(state["step"], "timeout", deadline_s=self.deadline_s)
             trace.add(state["step"], "final", status="failed", answer=SLOW_MESSAGE, question=None)
@@ -114,7 +126,7 @@ class AgentRunner:
         last_failure = ""
 
         def done(status: Status, answer: str, step: int, question: str | None = None,
-                 timed_out: bool = False) -> AgentResult:
+                 timed_out: bool = False, stopped: bool = False) -> AgentResult:
             trace.add(step, "final", status=status, answer=answer, question=question)
             continuation = None
             if status == "needs_teacher" and question:
@@ -123,7 +135,7 @@ class AgentRunner:
                 continuation = [*messages, {"role": "assistant", "content": question}]
             return AgentResult(status=status, answer=answer, question=question,
                                trace=trace.steps, steps=step, model=self.llm.model, timed_out=timed_out,
-                               continuation=continuation)
+                               continuation=continuation, stopped=stopped)
 
         for step in range(1, self.max_steps + 1):
             state["step"] = step
@@ -189,6 +201,9 @@ class AgentRunner:
                 trace.add(step, "tool", name=call.name, arguments=call.arguments, ok=result.ok,
                           result=result.data if result.ok else None, error=result.error,
                           retried=retried, elapsed_ms=int((time.perf_counter() - t0) * 1000))
+                if result.stopped:
+                    # 선생님이 정지함: 남은 도구 호출도 하지 않고 바로 끝낸다
+                    return done("failed", STOPPED_MESSAGE, step, stopped=True)
                 if not result.ok:
                     tool_failures += 1
                     last_failure = f"{call.name}: {result.error}"

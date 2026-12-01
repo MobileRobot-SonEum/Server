@@ -82,8 +82,8 @@ class MockRobotExecutor:
         self.calls.append(("stop", {}))
         return ExecResult(ok=True, detail={"status": "stopped", "at": self.current_location})
 
-    def bind(self, device_id: str | None, mode: str) -> "MockRobotExecutor":
-        return self  # 가짜 실행기는 temi 한 대를 흉내 내므로 그대로
+    def bind(self, device_id: str | None, mode: str, run=None) -> "MockRobotExecutor":
+        return self  # 가짜 실행기는 temi 한 대를 흉내 내므로 그대로 (정지 번호 검사 없음: 실행 취소만 적용)
 
     async def aclose(self) -> None:
         return None

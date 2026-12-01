@@ -124,6 +124,8 @@ async def robot_stop(request: Request, body: RobotStopIn | None = None,
     hub = request.app.state.temi_hub
     connected = [d["device_id"] for d in hub.connected_devices()]
     target = (body or RobotStopIn()).device_id
+    # 정지 번호를 먼저 올린다: 진행 중인 교사 에이전트 실행을 취소하고, 그 뒤 명령은 보내지 않게 (temi가 끊겨 있어도)
+    hub.stop_requested(target)
     if target:
         if target not in connected:
             raise HTTPException(409, f"temi '{target}'가 서버에 연결되어 있지 않아 정지 명령을 보낼 수 없습니다. "

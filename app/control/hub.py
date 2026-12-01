@@ -8,6 +8,13 @@ temi가 서버로 WebSocket(/ws/temi)을 열고, 서버는 그 연결로 명령�
   temi → 서버 : {"type": "ack", "id"}                      (받자마자)
   temi → 서버 : {"type": "result", "id", "status", "detail"} (완료·실패·거부)
 send_command는 ack까지만 기다리고(기본 5초) 바로 돌아간다. 완료 결과는 나중에 robot_jobs에 기록된다.
+
+정지 번호(stop epoch): /robot/stop·교사 도구 stop마다 번호를 올리고 진행 중인 교사 에이전트 실행(AgentRun)을 취소한다.
+에이전트는 시작할 때 번호를 기억하고(start_run), ControlExecutor는 명령을 보내기 전에 그 뒤로 정지가 있었는지
+(stopped_since) 확인해 있으면 보내지 않는다. 새 지시는 새 번호로 시작하므로 정상 동작한다.
+
+장소: temi가 hello로 보낸 저장 위치 목록을 장소 대응표(locations.json의 temi 이름)와 비교해
+없는 장소를 경고 로그와 /health의 locations_missing으로 알린다.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
+from app.data import Place
 from app.storage import Repository, Row
 
 log = logging.getLogger(__name__)
@@ -57,15 +65,27 @@ class TemiConnection:
     connected_at: str
     last_seen: float = field(default_factory=time.monotonic)
     info: dict[str, Any] = field(default_factory=dict)  # hello로 받은 앱 버전·위치 목록 등
+    # hello 기준 temi에 저장되지 않은 장소. None = 아직 모름(hello 전, temi 준비 전)
+    locations_missing: list[Place] | None = None
     pending_acks: dict[str, asyncio.Future] = field(default_factory=dict)
     closed: bool = False
+
+
+@dataclass(eq=False)
+class AgentRun:
+    """진행 중인 교사 에이전트 실행 하나. 정지되면 stopped=True, task를 취소한다."""
+
+    device_id: str | None  # 대상 temi (None = 기본/아무 temi)
+    start_seq: int  # 시작할 때의 정지 번호
+    task: asyncio.Task | None = None
+    stopped: bool = False
 
 
 class TemiHub:
     def __init__(self, repo: Repository, now: Callable[[], datetime], *, ack_timeout_s: float = 5.0,
                  ping_interval_s: float = 20.0, result_grace_s: float = 10.0,
                  default_device_id: str | None = None, action_timeouts: dict[str, float] | None = None,
-                 known_locations: list[str] | None = None):
+                 known_locations: list[str] | None = None, places: list[Place] | None = None):
         self.repo = repo
         self._now = now
         self.ack_timeout_s = ack_timeout_s
@@ -73,8 +93,14 @@ class TemiHub:
         self.result_grace_s = result_grace_s
         self.default_device_id = default_device_id
         self.action_timeouts = {**ACTION_TIMEOUTS, **(action_timeouts or {})}
-        self.known_locations = known_locations or []
+        # 장소 대응표 (known_locations만 주면 한국어 이름 = temi 이름)
+        self.places: list[Place] = list(places) if places else [Place(n, n) for n in (known_locations or [])]
         self._conns: dict[str, TemiConnection] = {}
+        # 정지 번호
+        self._stop_seq = 0
+        self._last_stop: dict[str, int] = {}
+        self._last_stop_all = 0
+        self._runs: set[AgentRun] = set()
         self._tasks: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------ 연결
@@ -120,6 +146,66 @@ class TemiHub:
         return [{"device_id": c.device_id, "connected_at": c.connected_at,
                  "idle_s": round(time.monotonic() - c.last_seen, 1),
                  "app_version": c.info.get("app_version")} for c in self._conns.values()]
+
+    # ------------------------------------------------------------ 장소
+    def locations_missing(self, device_id: str) -> list[Place] | None:
+        """그 temi에 저장되지 않은 장소 (대응표 기준). 모르면 None"""
+        conn = self._conns.get(device_id)
+        return None if conn is None else conn.locations_missing
+
+    def _check_locations(self, conn: TemiConnection, locs: Any, robot_ready: Any) -> None:
+        if not isinstance(locs, list) or robot_ready is False or (robot_ready is None and not locs):
+            # temi가 아직 준비 전이면 빈 목록이 올 수 있다 (temi에는 항상 home base가 있음) → 모름
+            conn.locations_missing = None
+            return
+        saved = {str(x).strip().lower() for x in locs}
+        missing = [p for p in self.places if p.temi.lower() not in saved]
+        changed = missing != conn.locations_missing
+        conn.locations_missing = missing
+        if missing and changed:
+            log.warning("temi %s에 저장되지 않은 장소(대응표에는 있음): %s", conn.device_id,
+                        ", ".join(f"{p.name}(temi 이름 '{p.temi}')" for p in missing))
+        elif changed:
+            log.info("temi %s: 대응표의 장소 %d곳이 모두 저장돼 있습니다", conn.device_id, len(self.places))
+
+    # ------------------------------------------------------------ 정지 번호 (stop epoch)
+    def start_run(self, device_id: str | None = None) -> AgentRun:
+        run = AgentRun(device_id=device_id, start_seq=self._stop_seq)
+        self._runs.add(run)
+        return run
+
+    def end_run(self, run: AgentRun) -> None:
+        self._runs.discard(run)
+
+    def stop_requested(self, device_id: str | None, by: AgentRun | None = None) -> int:
+        """정지 번호를 올리고 그 temi(None이면 전체)를 대상으로 하는 교사 에이전트 실행을 취소한다.
+
+        by: 교사 도구 stop을 부른 실행 자신. 취소하지 않고 시작 번호를 새 번호로 바꿔 이어서 진행하게 한다
+        (예: "멈추고 충전기로 가").
+        """
+        self._stop_seq += 1
+        seq = self._stop_seq
+        if device_id is None:
+            self._last_stop_all = seq
+        else:
+            self._last_stop[device_id] = seq
+        if by is not None:
+            by.start_seq = seq
+        cancelled = 0
+        for run in list(self._runs):
+            if run is by or run.stopped:
+                continue
+            if device_id is None or run.device_id is None or run.device_id == device_id:
+                run.stopped = True
+                cancelled += 1
+                if run.task is not None and not run.task.done():
+                    run.task.cancel()
+        log.info("정지 #%d (%s): 교사 에이전트 실행 %d개 취소", seq, device_id or "전체", cancelled)
+        return seq
+
+    def stopped_since(self, run: AgentRun, device_id: str) -> bool:
+        """run이 시작한 뒤 이 temi(또는 전체)에 정지가 있었는지"""
+        return max(self._last_stop.get(device_id, 0), self._last_stop_all) > run.start_seq
 
     def resolve_device(self, device_id: str | None) -> str:
         """명령을 보낼 temi를 정한다: 지정값 → 기본값(TEMI_DEFAULT_DEVICE_ID) → 연결이 하나뿐이면 그것."""
@@ -210,12 +296,9 @@ class TemiHub:
         elif mtype == "pong":
             pass
         elif mtype == "hello":
-            conn.info = {k: msg.get(k) for k in ("app_version", "protocol", "locations") if k in msg}
-            locs = msg.get("locations")
-            if isinstance(locs, list) and self.known_locations:
-                missing = sorted(set(self.known_locations) - set(map(str, locs)))
-                if missing:
-                    log.warning("temi %s에 저장되지 않은 위치(서버 목록에는 있음): %s", conn.device_id, ", ".join(missing))
+            # 접속 직후 한 번, 그리고 temi가 준비되거나 위치 목록이 바뀌면 다시 온다
+            conn.info = {k: msg.get(k) for k in ("app_version", "protocol", "locations", "robot_ready") if k in msg}
+            self._check_locations(conn, msg.get("locations"), msg.get("robot_ready"))
         elif mtype == "event":
             await self._error(conn, mid, "이벤트(넘어짐 등)는 이 채널로 받지 않습니다. 현장 규칙 엔진을 거쳐 POST /events로 보내세요")
         else:

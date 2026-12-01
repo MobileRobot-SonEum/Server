@@ -28,17 +28,19 @@ from websockets.asyncio.client import connect  # noqa: E402
 from websockets.exceptions import ConnectionClosed  # noqa: E402
 
 log = logging.getLogger("fake_temi")
-LOCATIONS = ["햇살반", "별빛반", "식당", "놀이방", "현관", "교사실", "충전기"]
+# temi에 저장된 위치 이름 (app/data/locations.json의 temi 이름과 같게: 충전기 → home base)
+LOCATIONS = ["햇살반", "별빛반", "식당", "놀이방", "현관", "교사실", "home base"]
 
 
 class FakeTemi:
     def __init__(self, url: str, key: str, device_id: str, delay_s: float = 2.0,
                  fail: set[str] | None = None, reject: set[str] | None = None, no_ack: set[str] | None = None,
-                 ping_interval_s: float = 20.0):
+                 ping_interval_s: float = 20.0, locations: list[str] | None = None):
         self.url, self.key, self.device_id = url, key, device_id
         self.delay_s = delay_s
         self.fail, self.reject, self.no_ack = fail or set(), reject or set(), no_ack or set()
         self.ping_interval_s = ping_interval_s
+        self.locations = LOCATIONS if locations is None else locations
         self.received: list[dict] = []  # 받은 command (테스트 확인용)
         self.welcome: dict | None = None
         self.ws = None
@@ -56,7 +58,8 @@ class FakeTemi:
         async with connect(self.url, additional_headers=headers, ping_interval=None) as ws:
             self.ws = ws
             await self._send({"type": "hello", "id": uuid.uuid4().hex[:8], "device_id": self.device_id,
-                              "app_version": "fake-0.1", "protocol": 1, "locations": LOCATIONS})
+                              "app_version": "fake-0.1", "protocol": 1, "locations": self.locations,
+                              "robot_ready": True})
             pinger = asyncio.create_task(self._ping_loop())
             try:
                 async for raw in ws:

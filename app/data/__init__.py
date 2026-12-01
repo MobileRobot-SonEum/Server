@@ -14,19 +14,77 @@ def _load(name: str) -> dict:
     return json.loads((DATA_DIR / name).read_text(encoding="utf-8"))
 
 
+@dataclass(frozen=True)
+class Place:
+    """장소 대응표 한 줄 (locations.json). name은 LLM·도구·교사에게, temi는 temi에 보낼 때만 쓴다."""
+
+    name: str
+    temi: str
+    desc: str = ""
+
+
+def parse_places(raw: list) -> list[Place]:
+    """locations.json의 locations. 문자열만 있으면 한국어 이름 = temi 이름으로 본다."""
+    out: list[Place] = []
+    seen_names: set[str] = set()
+    seen_temi: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            p = Place(item.strip(), item.strip())
+        else:
+            name = str(item["name"]).strip()
+            p = Place(name, str(item.get("temi") or name).strip(), str(item.get("desc") or "").strip())
+        if not p.name or not p.temi:
+            raise ValueError(f"locations.json: 이름이 빈 장소가 있습니다: {item!r}")
+        if p.name in seen_names or p.temi.lower() in seen_temi:
+            raise ValueError(f"locations.json: 이름이 겹칩니다: {p.name} / {p.temi}")
+        seen_names.add(p.name)
+        seen_temi.add(p.temi.lower())
+        out.append(p)
+    return out
+
+
 @dataclass
 class StaticData:
     children: list[dict] = field(default_factory=list)
-    locations: list[str] = field(default_factory=list)
+    locations: list[str] = field(default_factory=list)  # 한국어 장소 이름 (LLM·도구용)
     games: list[str] = field(default_factory=list)
+    places: list[Place] = field(default_factory=list)  # 장소 대응표 (비면 locations 이름 그대로)
+
+    def __post_init__(self) -> None:
+        if not self.places:
+            self.places = [Place(n, n) for n in self.locations]
+        elif not self.locations:
+            self.locations = [p.name for p in self.places]
 
     @classmethod
     def load(cls) -> "StaticData":
+        places = parse_places(_load("locations.json")["locations"])
         return cls(
             children=_load("children.json")["children"],
-            locations=_load("locations.json")["locations"],
+            locations=[p.name for p in places],
             games=_load("games.json")["games"],
+            places=places,
         )
+
+    def place(self, name: str) -> Place | None:
+        """한국어 이름으로 찾고, 없으면 설명(desc)이 정확히 같은 장소."""
+        name = name.strip()
+        for p in self.places:
+            if p.name == name:
+                return p
+        for p in self.places:
+            if p.desc and p.desc == name:
+                return p
+        return None
+
+    def temi_name(self, name: str) -> str | None:
+        p = self.place(name)
+        return p.temi if p else None
+
+    def place_hints(self) -> str:
+        """프롬프트용 장소 설명: '놀이방=블록 코너, …' (설명이 있는 것만)"""
+        return ", ".join(f"{p.name}={p.desc}" for p in self.places if p.desc)
 
     def find_child(self, name: str) -> dict | None:
         """정확히 같은 이름, 없으면 부를 때 붙는 '이'를 뗀 이름(다솜이 → 다솜)으로 찾는다."""

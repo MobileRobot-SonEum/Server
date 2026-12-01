@@ -14,7 +14,7 @@ from app.api.auth import check_auth_config
 from app.api.records import router as records_router
 from app.api.temi_ws import router as temi_ws_router
 from app.api.routes import router
-from app.config import Settings, get_settings, validate_child_llm_host
+from app.config import Settings, get_settings, validate_child_llm_host, warn_thinking_models
 from app.control import TemiHub
 from app.agent.sessions import TeacherSessions
 from app.data import StaticData
@@ -31,7 +31,7 @@ from app.tools import build_registry
 
 def build_executor(settings: Settings, data: StaticData, hub: TemiHub) -> RobotExecutor:
     if settings.robot_executor == "control":
-        return ControlExecutor(hub, data.locations)
+        return ControlExecutor(hub, data.places)
     return MockRobotExecutor(
         locations=data.locations,
         games=data.games,
@@ -58,6 +58,7 @@ def create_app(
     # 시작 시점 검사: 잘못된 설정이면 서버를 띄우지 않는다
     validate_child_llm_host(settings)
     check_auth_config(settings)
+    warn_thinking_models(settings)
 
     tz = ZoneInfo(settings.timezone)
 
@@ -78,7 +79,7 @@ def create_app(
     # temi 명령 채널은 실행기 종류와 상관없이 열어 둔다 (mock일 때는 명령을 보내지 않음)
     hub = TemiHub(repo, now, ack_timeout_s=settings.control_ack_timeout_s,
                   ping_interval_s=settings.control_ping_interval_s, result_grace_s=settings.control_result_grace_s,
-                  default_device_id=settings.temi_default_device_id, known_locations=data.locations)
+                  default_device_id=settings.temi_default_device_id, places=data.places)
     executor = executor or build_executor(settings, data, hub)
     sender = sender or LogMessageSender()
     notifier = notifier or LogTeacherNotifier()

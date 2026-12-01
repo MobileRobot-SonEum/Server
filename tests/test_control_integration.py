@@ -360,3 +360,60 @@ def test_temi_teacher_key_cannot_open_command_channel(live):
             await temi.run_once()
         assert ei.value.response.status_code == 403
     asyncio.run(scenario())
+
+
+# --- 정지 번호: 실행 중 정지 → 이후 명령 미전송 / 정지 후 새 지시 정상 ---
+
+def test_stop_during_agent_blocks_later_commands_then_new_instruction_works(live):
+    from .conftest import Delayed
+
+    async def scenario():
+        temi, task = await start_temi(live, delay_s=0.1)
+        # 1단계 go_to → (LLM이 1.5초 생각) → 2단계 speak 예정
+        live.teacher_llm.script += [tools_reply(call("go_to", location="식당")),
+                                    Delayed(1.5, tools_reply(call("speak", text="간식 시간이에요"))),
+                                    text_reply("했어요")]
+        h = {"X-API-Key": TEACHER_KEY}
+        async with httpx.AsyncClient(base_url=live.http, timeout=10) as client:
+            agent = asyncio.create_task(client.post("/agent/teacher", json={"instruction": "식당 가서 말해"},
+                                                    headers=h))
+            for _ in range(200):
+                if temi.received:
+                    break
+                await asyncio.sleep(0.01)
+            assert [c["action"] for c in temi.received] == ["go_to"]
+            stop = await client.post("/robot/stop", headers={"X-API-Key": TEMI_TEACHER_KEY})
+            assert stop.status_code == 200
+            body = (await agent).json()
+            assert body["status"] == "failed" and body["stopped"] is True
+            await asyncio.sleep(0.3)
+            assert [c["action"] for c in temi.received] == ["go_to", "stop"]  # speak은 보내지 않음
+
+            # 정지 뒤 새 지시는 정상
+            live.teacher_llm.script.clear()
+            live.teacher_llm.script += [tools_reply(call("speak", text="다시 시작")), text_reply("말했어요")]
+            body = (await client.post("/agent/teacher", json={"instruction": "말해"}, headers=h)).json()
+            assert body["status"] == "completed" and body["stopped"] is False
+            assert [c["action"] for c in temi.received] == ["go_to", "stop", "speak"]
+        await stop_temi(temi, task)
+    asyncio.run(scenario())
+
+
+def test_health_reports_missing_locations(live):
+    async def scenario():
+        temi = FakeTemi(live.ws, TEMI_KEY, "temi-a", locations=["home base", "a", "b"])
+        task = asyncio.create_task(temi.run_once())
+        await asyncio.wait_for(temi.connected.wait(), 5)
+        await asyncio.sleep(0.1)
+        async with httpx.AsyncClient(base_url=live.http) as client:
+            missing = (await client.get("/health")).json()["locations_missing"]["temi-a"]
+            names = [m["name"] for m in missing]
+            assert "충전기" not in names and "식당" in names
+            # 저장되지 않은 장소로는 보내지 않고 교사에게 묻는다
+            live.teacher_llm.script.append(tools_reply(call("go_to", location="식당")))
+            body = (await client.post("/agent/teacher", json={"instruction": "식당 가"},
+                                      headers={"X-API-Key": TEACHER_KEY})).json()
+            assert body["status"] == "needs_teacher" and "저장돼 있지 않아요" in body["question"]
+        assert temi.received == []
+        await stop_temi(temi, task)
+    asyncio.run(scenario())

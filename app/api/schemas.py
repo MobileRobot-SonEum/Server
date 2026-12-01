@@ -21,6 +21,7 @@ class AgentResponse(BaseModel):
     emergency_redirect: bool = False  # 응급 지시라 비상 버튼·현장 대응을 안내함 (교사 앱이 비상 기능을 띄울 수 있음)
     # needs_teacher일 때만: 교사의 답을 이 값과 함께 보내면 같은 대화로 이어 간다 (메모리에만, 10분 뒤 만료)
     session_id: str | None = None
+    stopped: bool = False  # 처리 중에 선생님이 정지(/robot/stop·stop 도구)해서 멈춤 (status=failed)
     trace: list[dict[str, Any]]
 
 
@@ -37,6 +38,8 @@ class HealthResponse(BaseModel):
     executor: str
     models: dict[str, ModelInfo]
     temi_connected: list[str] = []  # /ws/temi에 연결된 temi device_id
+    # temi별로 장소 대응표에는 있지만 temi에 저장되지 않은 장소 [{name, temi}]. null = 아직 모름(hello 전·temi 준비 전)
+    locations_missing: dict[str, list[dict[str, str]] | None] = {}
 
 
 # ------------------------------------------------------------------ 아이 모드

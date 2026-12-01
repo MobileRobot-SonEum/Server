@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -36,6 +38,14 @@ def text_reply(text: str) -> LLMResponse:
     return LLMResponse(content=text, model="scripted")
 
 
+@dataclass
+class Delayed:
+    """ScriptedLLM 응답을 seconds만큼 늦게 돌려준다 (LLM이 생각하는 중에 정지하는 시험용)."""
+
+    seconds: float
+    response: LLMResponse
+
+
 class ScriptedLLM:
     """chat()이 불릴 때마다 script의 다음 항목을 돌려준다. 예외 객체면 던진다."""
 
@@ -49,6 +59,9 @@ class ScriptedLLM:
         if not self.script:
             raise AssertionError("ScriptedLLM: 준비된 응답이 더 없습니다")
         item = self.script.pop(0)
+        if isinstance(item, Delayed):
+            await asyncio.sleep(item.seconds)
+            item = item.response
         if isinstance(item, Exception):
             raise item
         return item

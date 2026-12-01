@@ -32,6 +32,8 @@ class ToolResult:
     retryable: bool = False
     # 교사 모드에서 이 값이 있으면 에이전트가 더 진행하지 않고 이 질문으로 교사에게 되묻는다
     ask_teacher: str | None = None
+    # 선생님이 정지(stop epoch)해서 로봇 명령을 보내지 않았다 → 에이전트는 더 진행하지 않고 끝낸다
+    stopped: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok}

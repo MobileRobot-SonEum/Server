@@ -12,16 +12,23 @@ BOTH = frozenset({TEACHER, CHILD})
 
 def _from_exec(r: ExecResult) -> ToolResult:
     return ToolResult(ok=r.ok, data=r.detail if r.ok else None, error=r.error, retryable=r.retryable,
-                      ask_teacher=r.ask_teacher)
+                      ask_teacher=r.ask_teacher, stopped=r.stopped)
 
 
 async def _get_locations(args: dict, ctx: ToolContext) -> ToolResult:
-    return _from_exec(await ctx.executor.get_locations())
+    res = _from_exec(await ctx.executor.get_locations())
+    if res.ok and isinstance(res.data, dict):
+        # 설명만 덧붙인다. temi 저장 이름은 LLM에 보이지 않는다
+        desc = {p.name: p.desc for p in ctx.data.places if p.desc}
+        if desc:
+            res.data = {**res.data, "descriptions": desc}
+    return res
 
 
 async def _go_to(args: dict, ctx: ToolContext) -> ToolResult:
     loc = args["location"].strip()
-    if loc not in ctx.data.locations:
+    place = ctx.data.place(loc)  # 장소 대응표 기준 (한국어 이름, 또는 설명이 정확히 같은 장소)
+    if place is None:
         # 실행기 종류와 상관없이 목록 밖 장소로는 움직이지 않는다
         sug = similar(loc, ctx.data.locations)
         hint = f" 혹시 {', '.join(sug)}인가요?" if sug else ""
@@ -31,7 +38,8 @@ async def _go_to(args: dict, ctx: ToolContext) -> ToolResult:
             data={"locations": ctx.data.locations, "suggestions": sug},
             ask_teacher=f"'{loc}'은(는) 저장된 장소 목록에 없어요.{hint} 저장된 장소: {', '.join(ctx.data.locations)}. 어디로 갈까요?",
         )
-    return _from_exec(await ctx.executor.go_to(loc))
+    # 실행기에는 한국어 이름을 넘긴다. temi 저장 이름으로 바꾸는 것은 ControlExecutor가 보낼 때 한다
+    return _from_exec(await ctx.executor.go_to(place.name))
 
 
 async def _speak(args: dict, ctx: ToolContext) -> ToolResult:

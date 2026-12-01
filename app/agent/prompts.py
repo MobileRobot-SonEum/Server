@@ -16,16 +16,20 @@ TEACHER_SYSTEM_PROMPT = """너는 어린이집 로봇 테미(temi)를 움직이�
 - 답변은 일반 텍스트로만 쓴다. 마크다운(**, #, -, ` 등)을 쓰지 않는다. 목록이 필요하면 "1) 2)"처럼 글자로만 쓴다.
 
 오늘 날짜: {today}
-저장된 위치: {locations}
+저장된 위치: {locations}{place_hints}
 게임: {games}
 """
 
 
-def build_teacher_prompt(locations: list[str], games: list[str], today: str | None = None) -> str:
+def build_teacher_prompt(locations: list[str], games: list[str], today: str | None = None,
+                         place_hints: str = "") -> str:
+    """place_hints: '놀이방=블록 코너, …' (StaticData.place_hints). 도구에는 위치 이름만 쓰게 안내한다."""
     if today is None:
         from datetime import date
         today = date.today().isoformat()
-    return TEACHER_SYSTEM_PROMPT.format(locations=", ".join(locations), games=", ".join(games), today=today or "")
+    hints = ("\n위치 설명(도구에는 '=' 앞의 위치 이름만 쓴다): " + place_hints) if place_hints else ""
+    return TEACHER_SYSTEM_PROMPT.format(locations=", ".join(locations), games=", ".join(games), today=today or "",
+                                        place_hints=hints)
 
 ASK_TEACHER_TOOL = {
     "type": "function",

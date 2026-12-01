@@ -82,3 +82,27 @@ def test_health_is_open_and_shows_models(client):
     assert body["models"]["child"]["model"] == "test-child"
     assert body["executor"] == "mock"
     assert "api_key" not in r.text
+
+
+# --- thinking 끄기 기본값 (CHILD_LLM__REASONING_EFFORT) ---
+
+def test_child_reasoning_defaults_to_none_when_env_sets_only_model(monkeypatch):
+    from app.config import warn_thinking_models
+    monkeypatch.setenv("CHILD_LLM__MODEL", "qwen3:14b")
+    monkeypatch.setenv("TEACHER_LLM__REASONING_EFFORT", "none")
+    s = Settings(_env_file=None)
+    assert s.child_llm.reasoning_effort == "none" and s.child_llm.timeout_s == 10.0
+    assert warn_thinking_models(s) == []
+
+
+def test_qwen3_with_empty_reasoning_warns(monkeypatch, caplog):
+    from app.config import warn_thinking_models
+    monkeypatch.setenv("CHILD_LLM__MODEL", "qwen3:14b")
+    monkeypatch.setenv("CHILD_LLM__REASONING_EFFORT", "")
+    monkeypatch.setenv("TEACHER_LLM__MODEL", "gemini-3.6-flash")
+    s = Settings(_env_file=None)
+    assert s.child_llm.reasoning_effort is None
+    with caplog.at_level("WARNING"):
+        msgs = warn_thinking_models(s)
+    assert len(msgs) == 1 and "CHILD_LLM__REASONING_EFFORT" in msgs[0]
+    assert "CHILD_LLM__REASONING_EFFORT" in caplog.text

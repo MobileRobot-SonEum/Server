@@ -6,12 +6,15 @@
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import AliasChoices, BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+log = logging.getLogger(__name__)
 
 # 아이 모드에서는 허용 목록에 있어도 거부하는 외부 LLM API 도메인.
 # 하위 도메인까지 막는다 (예: generativelanguage.googleapis.com).
@@ -135,6 +138,31 @@ class Settings(BaseSettings):
     @classmethod
     def _lower_hosts(cls, v: list[str]) -> list[str]:
         return [h.lower() for h in v]
+
+    @field_validator("child_llm", mode="before")
+    @classmethod
+    def _child_llm_defaults(cls, v):
+        """.env에 CHILD_LLM__MODEL 등 일부만 적어도 아이 모드 기본값(thinking 끔, 10초)이 유지되게.
+
+        CHILD_LLM__REASONING_EFFORT를 명시적으로 비우면 그대로 둔다(→ 시작 시 qwen3 경고).
+        """
+        if isinstance(v, dict):
+            v = dict(v)
+            v.setdefault("reasoning_effort", "none")
+            v.setdefault("timeout_s", 10.0)
+        return v
+
+
+def warn_thinking_models(settings: Settings) -> list[str]:
+    """qwen3 계열인데 reasoning_effort가 비어 있으면 경고 (thinking이 켜져 답이 수 초 느려지고 시간 초과가 잦아짐)."""
+    warnings = []
+    for mode, cfg in (("CHILD_LLM", settings.child_llm), ("TEACHER_LLM", settings.teacher_llm)):
+        if cfg.model.lower().startswith("qwen3") and not cfg.reasoning_effort:
+            msg = (f"{mode}__MODEL={cfg.model}인데 {mode}__REASONING_EFFORT가 비어 있습니다. "
+                   f"thinking이 켜져 응답이 느려집니다. {mode}__REASONING_EFFORT=none을 권장합니다.")
+            log.warning(msg)
+            warnings.append(msg)
+    return warnings
 
 
 def is_blocked_external_host(host: str) -> bool:

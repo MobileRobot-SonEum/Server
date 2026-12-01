@@ -11,6 +11,7 @@ class ExecResult:
     error: str | None = None
     retryable: bool = False  # 같은 동작을 다시 시도하면 될 수 있는 실패인가
     ask_teacher: str | None = None  # 교사 모드에서 더 진행하지 말고 이 질문으로 교사에게 알릴 때 (예: temi 연결 안 됨)
+    stopped: bool = False  # 선생님이 정지해서 보내지 않음 → 에이전트는 바로 끝낸다
 
 
 class RobotExecutor(Protocol):
