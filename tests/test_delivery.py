@@ -65,7 +65,6 @@ def test_count_tables_mismatch_asks(client, teacher_llm, executor):
 
 
 @pytest.mark.parametrize("args,err", [
-    ({"kind": "snack", "count": 0}, "1~30"),
     ({"kind": "snack", "count": 31}, "1~30"),
     ({"kind": "snack", "tables": [{"name": "식탁1", "count": 0}]}, "1~30"),
     ({"kind": "snack", "count": "5"}, "integer"),
@@ -197,3 +196,37 @@ def test_old_db_gets_progress_column(tmp_path):
     repo.add_job("a", "t", "go_to", {}, "teacher")
     assert repo.get_job("a")["progress"] is None
     repo.close()
+
+
+def test_count_zero_means_missing(client, teacher_llm, executor):
+    teacher_llm.script.append(tools_reply(call("start_delivery", kind="snack", count=0)))
+    body = client.post("/agent/teacher", json={"instruction": "간식 배식 해줘"}, headers=H).json()
+    assert body["status"] == "needs_teacher" and "몇 명" in body["question"]
+    assert not any(c[0] == "start_delivery" for c in executor.calls)
+
+
+@pytest.mark.parametrize("heard,expected", [
+    ("식탁 일", "식탁1"), ("식탁 이", "식탁2"), ("식탁 삼", "식탁3"), ("식탁 사", "식탁4"),
+    ("1번 식탁", "식탁1"), ("일 번 식탁", "식탁1"), ("식탁 2번", "식탁2"), ("두 번째 식탁", "식탁2"),
+    ("첫 번째 식탁", "식탁1"), ("식탁3", "식탁3"), ("식탁 4", "식탁4"),
+])
+def test_table_number_from_speech(client, teacher_llm, executor, heard, expected):
+    body = deliver(client, teacher_llm, kind="snack", tables=[{"name": heard, "count": 2}])
+    step = tool_step(body)
+    assert step["ok"] and step["result"]["tables"] == [{"name": expected, "count": 2}]
+    assert executor.calls[-1][1]["tables"][0]["location"] == expected
+
+
+@pytest.mark.parametrize("heard", ["식탁 위", "식탁의", "식탁에"])
+def test_unclear_table_asks(client, teacher_llm, executor, heard):
+    teacher_llm.script.append(tools_reply(call("start_delivery", kind="snack", tables=[{"name": heard, "count": 2}])))
+    body = client.post("/agent/teacher", json={"instruction": "배식"}, headers=H).json()
+    assert body["status"] == "needs_teacher" and "몇 번 식탁" in body["question"]
+    assert not any(c[0] == "start_delivery" for c in executor.calls)
+
+
+def test_table_normalize_keeps_named_tables():
+    from app.data import table_from_speech
+    assert table_from_speech("창가 식탁") == (None, False)
+    assert table_from_speech("식탁") == (None, False)
+    assert table_from_speech("놀이방") == (None, False)

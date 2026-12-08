@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.agent.registry import CHILD, TEACHER, Tool, ToolContext, ToolRegistry, ToolResult
-from app.data import StaticData, similar
+from app.data import StaticData, similar, table_from_speech
 from app.executors import ExecResult
 
 TEACHER_ONLY = frozenset({TEACHER})
@@ -88,6 +88,8 @@ async def _start_delivery(args: dict, ctx: ToolContext) -> ToolResult:
     if unknown:
         return ToolResult(ok=False, error=f"확인되지 않은 배부 대상: {', '.join(unknown)} (아이 이름이나 반 이름을 쓰세요)")
 
+    if count == 0:
+        count = None  # LLM이 인원을 모를 때 0을 넣기도 한다 → 인원 없음으로 보고 되묻는다
     if count is not None and not 1 <= count <= MAX_PER_DELIVERY:
         return ToolResult(ok=False, error=f"count는 1~{MAX_PER_DELIVERY}명이어야 합니다: {count}")
     tables: list[dict] = []
@@ -98,6 +100,14 @@ async def _start_delivery(args: dict, ctx: ToolContext) -> ToolResult:
         if not 1 <= n <= MAX_PER_DELIVERY:
             return ToolResult(ok=False, error=f"식탁 '{name}'의 인원은 1~{MAX_PER_DELIVERY}명이어야 합니다: {n}")
         place = ctx.data.place(name)  # 장소 대응표(별칭 포함)에 있으면 temi 저장 이름으로
+        if place is None:
+            fixed, unclear = table_from_speech(name)  # 음성 인식: "식탁 일"·"1번 식탁" → 식탁1
+            if unclear:
+                q = f"'{name}'이(가) 몇 번 식탁인지 모르겠어요. 식탁 번호와 인원을 다시 알려 주세요. (예: 1번 식탁에 2명)"
+                return ToolResult(ok=False, error=f"식탁 번호를 알 수 없습니다: {name}", ask_teacher=q)
+            if fixed:
+                name = fixed
+                place = ctx.data.place(name)
         label, temi_name = (place.name, place.temi) if place else (name, name)
         if temi_name.lower() in seen:
             return ToolResult(ok=False, error=f"같은 식탁이 두 번 있습니다: {label}",

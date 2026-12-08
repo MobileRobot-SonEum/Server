@@ -130,3 +130,43 @@ def _name_variants(name: str) -> list[str]:
 
 def similar(value: str, options: list[str], n: int = 3) -> list[str]:
     return difflib.get_close_matches(value.strip(), options, n=n, cutoff=0.4)
+
+
+# ---------------------------------------------------------------- 식탁 번호 (음성 인식 보정)
+# temi 음성 인식(Google)은 "식탁 일/이"를 "식탁 위", "식탁의"처럼 적기도 한다. temi에는 "식탁1"처럼 저장한다.
+_TABLE_WORD = "식탁"
+_NUM_WORDS = {
+    "일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9, "십": 10,
+    "하나": 1, "한": 1, "둘": 2, "두": 2, "셋": 3, "세": 3, "넷": 4, "네": 4, "다섯": 5,
+    "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10,
+    "첫": 1, "첫째": 1, "둘째": 2, "셋째": 3, "넷째": 4, "다섯째": 5,
+}
+_ORDINAL_SUFFIXES = ("번째", "째", "번")
+
+
+def _table_number(word: str) -> int | None:
+    for suf in _ORDINAL_SUFFIXES:
+        if word.endswith(suf) and len(word) > len(suf):
+            word = word[: -len(suf)]
+            break
+    if word.isdigit():
+        return int(word)
+    return _NUM_WORDS.get(word)
+
+
+def table_from_speech(name: str) -> tuple[str | None, bool]:
+    """식탁 이름을 temi 저장 이름("식탁N")으로 맞춘다.
+
+    반환 (이름, 모호함):
+      - ("식탁3", False): "식탁 삼", "3번 식탁", "식탁 3번", "세 번째 식탁" 등
+      - (None, True)    : "식탁 위", "식탁의"처럼 식탁 + 번호로 읽을 수 없는 한 글자 → 되묻기
+      - (None, False)   : 식탁 이야기가 아님 / 이미 "식탁" 그대로 → 손대지 않음
+    """
+    s = "".join(name.split())
+    if _TABLE_WORD not in s or s == _TABLE_WORD:
+        return None, False
+    rest = s.replace(_TABLE_WORD, "", 1)
+    n = _table_number(rest)
+    if n is not None and 1 <= n <= 99:
+        return f"{_TABLE_WORD}{n}", False
+    return None, len(rest) == 1  # "창가 식탁" 같은 이름은 그대로 (temi 저장 목록과 비교)
