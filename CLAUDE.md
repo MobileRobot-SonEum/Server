@@ -67,6 +67,8 @@
 
 - **음성 오인식 대응(2026-12-01)**: temi 음성 인식(Google 클라우드, 힌트 API 없음)이 장소를 잘못 적음(교사실 → "조사실", 실기기 관찰). 장소 대응표에 `aliases`(정확히 같으면 그 장소, 이름·별칭끼리 겹치면 시작 거부). 프롬프트: 장소로 가라는 지시는 목록에 없어도 들은 그대로 go_to → 서버가 별칭으로 바꾸거나 "혹시 ~인가요?"로 되묻기(비슷하다고 자동 이동은 안 함: 놀이터→놀이방 같은 오작동 방지). 게임은 기존대로 목록 밖이면 ask_teacher.
 
+- **배식 연동(2026-12-08)**: `start_delivery` 인자 `kind`(snack/meal) + `count`(총 인원 1~30) / `tables`([{name, count}], 장소 대응표로 temi 이름 변환, 대응표에 없으면 그대로 → temi hello 목록과 비교해 없으면 ask_teacher) / `targets`(반·아이, 알레르기; 인원이 없으면 명단 인원). kind와 인원이 없으면 ask_teacher, count와 tables 합계가 다르면 ask_teacher. temi는 식탁 순회 배식 **확인 창**을 띄우고 선생님이 시작해야 출발(프롬프트: "temi 화면에서 시작"). 명령 채널 `progress{id,status,detail}`(waiting_confirm → serving) → `robot_jobs.progress`(최신, SQLite 열 자동 추가), 배식 결과 대기 900초 + progress마다 연장. 결과 detail에 served_total·total·tables(served, skipped). 평가 T22(count)·T23(tables, 객체 목록 순서 무관 비교). fake_temi가 배식 progress 흉내.
+
 ## 진행 상황
 - [x] 1단계: 저장소 준비, LLM 클라이언트, 에이전트 루프, 가짜 실행기, `/agent/teacher`, `/health`, 역할별 API 키, 테스트
 - [x] 2단계: 아이 모드(`/agent/child`), SQLite 저장소, 승인 흐름(`/approvals`), `/events` + 해제 시 보고서 자동 초안, `/alerts`, `/reports`, 도구 3개 추가

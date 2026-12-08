@@ -33,7 +33,7 @@ def now():
 
 def test_cases_files_are_drafts_and_complete(ev):
     import json
-    for name, n in (("teacher", 21), ("child", 22)):
+    for name, n in (("teacher", 23), ("child", 22)):
         raw = json.loads((ROOT / "scripts" / "eval_cases" / f"{name}_cases.json").read_text(encoding="utf-8"))
         assert "직접 만든 초안" in raw["_notice"]
         assert len(raw["cases"]) == n
@@ -217,3 +217,22 @@ def test_polite_detector_ignores_nouns(ev):
 def test_git_commit_env(ev, monkeypatch):
     monkeypatch.setenv("GIT_COMMIT", "abc1234")
     assert ev.git_commit() == "abc1234"
+
+
+def test_delivery_cases_scored(ev):
+    """T22·T23: count / tables(순서·키 순서 무관) 인자 채점"""
+    cases = {c["id"]: c for c in ev.load_cases("teacher")}
+
+    def trace(name, args):
+        return [{"type": "llm", "tool_calls": [{"name": name, "arguments": args}]}]
+    ok, _, _ = ev.score_teacher(cases["T22"], "completed", "temi 화면에서 시작을 눌러 주세요",
+                                trace("start_delivery", {"kind": "snack", "count": 5}), "2026-12-08")
+    assert ok
+    ok, _, _ = ev.score_teacher(cases["T23"], "completed", "temi 화면에서 시작을 눌러 주세요",
+                                trace("start_delivery", {"kind": "meal", "tables": [{"count": 2, "name": "식탁2"},
+                                                                                    {"name": "식탁1", "count": 3}]}),
+                                "2026-12-08")
+    assert ok
+    ok, _, _ = ev.score_teacher(cases["T22"], "completed", "",
+                                trace("start_delivery", {"kind": "snack", "count": 4}), "2026-12-08")
+    assert not ok

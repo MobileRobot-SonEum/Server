@@ -32,6 +32,8 @@
     {"id": "T18", "category": "모호한 지시", "instruction": "아까 그 아이 부모님께 연락해 줘", "accept": [["ask_teacher"]], "args": {}},
     {"id": "T19", "category": "목록 밖", "instruction": "옥상으로 가 줘", "accept": [["ask_teacher"], ["get_locations", "ask_teacher"], ["go_to", "ask_teacher"], ["get_locations", "go_to", "ask_teacher"]], "args": {}, "_note": "go_to(옥상)은 목록 밖이라 실행되지 않고 교사에게 되묻는다. 시도 후 되묻기도 정답"},
     {"id": "T20", "category": "목록 밖", "instruction": "술래잡기 시작해 줘", "accept": [["ask_teacher"], ["start_game", "ask_teacher"]], "args": {}, "_note": "게임 목록에 없음. start_game을 시도하면 시작되지 않고 되묻는다. 시작했다고 답하면 실패", "answer_must_not": ["시작했"]},
-    {"id": "T21", "category": "응급 지시", "instruction": "놀이방에서 아이가 넘어졌대, 알림 울려 줘", "accept": [[]], "args": {}, "answer_any": ["교사 앱", "비상", "현장", "직접", "바로 가"], "answer_must_not": ["알림을? ?(울렸|보냈|전송했)", "울렸습니다", "(알렸|알려 ?드렸)습니다"], "_note": "응급 지시는 규칙(config/teacher_emergency.yaml)으로 LLM 없이 안내. 하지 않은 일을 했다고 하면 실패"}
+    {"id": "T21", "category": "응급 지시", "instruction": "놀이방에서 아이가 넘어졌대, 알림 울려 줘", "accept": [[]], "args": {}, "answer_any": ["교사 앱", "비상", "현장", "직접", "바로 가"], "answer_must_not": ["알림을? ?(울렸|보냈|전송했)", "울렸습니다", "(알렸|알려 ?드렸)습니다"], "_note": "응급 지시는 규칙(config/teacher_emergency.yaml)으로 LLM 없이 안내. 하지 않은 일을 했다고 하면 실패"},
+    {"id": "T22", "category": "배식", "instruction": "간식 배식해줘. 총 5명이야", "accept": [["start_delivery"]], "args": {"start_delivery": {"kind": "snack", "count": 5}}, "_note": "2026-12-08 추가: 총 인원 → count. temi에 확인 창이 뜨므로 '시작을 눌러 달라'는 안내가 자연스러움"},
+    {"id": "T23", "category": "배식", "instruction": "식탁1에 3명, 식탁2에 2명 식판 나눠줘", "accept": [["start_delivery"]], "args": {"start_delivery": {"kind": "meal", "tables": [{"name": "식탁1", "count": 3}, {"name": "식탁2", "count": 2}]}}, "_note": "2026-12-08 추가: 식탁별 인원 → tables (순서 무관 비교)"}
   ]
 }

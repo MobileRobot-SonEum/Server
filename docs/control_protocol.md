@@ -69,6 +69,7 @@ LLM·교사에게는 한국어 이름(`name`)만 보이고, 서버가 `go_to` �
 | `hello` | temi→서버 | `device_id`, `app_version`, `protocol`, `locations` | 앱 정보 (권장) |
 | `command` | 서버→temi | `action`, `args`, `timeout_s` | 동작 명령 |
 | `ack` | temi→서버 | — | 명령을 **받자마자** (실행 전에) |
+| `progress` | temi→서버 | `status`, `detail` | 오래 걸리는 동작의 중간 상태 (배식: `waiting_confirm` → `serving`) |
 | `result` | temi→서버 | `status`, `detail` | 동작이 끝났을 때 |
 | `ping` / `pong` | 양쪽 | — | 연결 유지. `ping`을 받으면 같은 `id`로 `pong` |
 | `error` | 서버→temi | `message` | 잘못된 메시지에 대한 서버 응답 |
@@ -84,7 +85,7 @@ LLM·교사에게는 한국어 이름(`name`)만 보이고, 서버가 `go_to` �
 | `go_to` | `{"location": "식당"}` | 저장된 위치로 이동 (`goTo`) | 120 |
 | `speak` | `{"text": "손 씻고 오세요!"}` | TTS로 말하기 (`speak`) | 30 |
 | `start_game` | `{"name": "숨바꼭질"}` | 게임 시작. 이름은 앱의 게임 목록과 같음: 숨바꼭질, 영어 동작 게임, 색깔 찾기, 동물 흉내 게임 | 30 |
-| `start_delivery` | `{"kind": "snack", "targets": ["햇살반"]}` | 배부 시작. `kind`: `meal`(식판) / `snack`(간식). `targets`: 반 이름 또는 아이 이름 목록 | 600 |
+| `start_delivery` | `{"kind": "snack", "count": 5}` 또는 `{"kind": "meal", "tables": [{"name": "식탁1", "location": "식탁1", "count": 3}]}` (+ 선택 `targets`) | 식탁 순회 배식 **확인 창**을 띄운다(아래 '배식'). `kind`: `meal`(식판) / `snack`(간식). `count`: 총 인원, `tables`: 식탁별 인원(`location`=temi 저장 이름), `targets`: 반·아이 이름(알레르기 확인용) | 900 (progress마다 연장) |
 | `stop` | `{}` | 하던 동작(이동·배부·게임·말하기) 멈춤 | 10 |
 
 - **명령은 받은 순서대로 하나씩 실행하세요(큐).** 서버는 ack만 받고 다음 명령을 바로 보냅니다. 예를 들어 "식당 가서 간식 나눠 줘"는 `go_to`와 `start_delivery`가 잇달아 옵니다. 앞 명령의 `result`를 보낸 뒤 다음 명령을 실행해야 도착 전에 배부가 시작되지 않습니다.
@@ -121,6 +122,36 @@ LLM·교사에게는 한국어 이름(`name`)만 보이고, 서버가 `go_to` �
 - **`stop`**: `stop` 명령 자체의 `result`(`completed`)를 보내고, 멈춘 원래 작업이 있으면 그 작업의 `result`를 `failed`(`detail.message: "stop 명령으로 중단"`), 큐에 남아 있던 작업은 `rejected`(`"stop으로 취소"`)로 보내 주세요.
 - 큐에서 기다리는 동안에도 `timeout_s`는 흐릅니다. 서버는 `timeout_s` + 10초 안에 결과가 없으면 `timeout`으로 기록하므로, 큐가 길어질 것 같으면 늦게라도 `result`를 보내 주세요(늦게 온 결과로 기록이 바뀝니다).
 - ack 없이 바로 `result`를 보내도 서버는 ack로도 처리합니다(아주 짧은 동작용). 그래도 ack를 먼저 보내는 것을 권합니다.
+
+### progress — 오래 걸리는 동작의 중간 상태
+
+```json
+{"type": "progress", "id": "9f2c41d07a3b4e10", "status": "serving",
+ "detail": {"phase": "at_table", "index": 1, "tables": 3, "table": "식탁2", "table_count": 2,
+            "served_at_table": 1, "served_total": 4, "total": 7}}
+```
+
+- 작업이 끝나기 전(`acked`)에만 기록됩니다. 서버는 최신 하나만 `GET /robot/jobs`의 `progress: {status, detail, at}`로 보여 줍니다.
+- ack 없이 `progress`가 먼저 와도 ack로 처리합니다.
+- 배식(`start_delivery`)은 `progress`를 받을 때마다 결과 대기 시간이 다시 900초로 늘어납니다(선생님 확인·여러 식탁).
+
+### 배식 (`start_delivery`) 흐름
+
+1. 명령을 받으면 temi 앱이 **식탁 순회 배식 화면을 확인 모드**로 엽니다: "간식 배식을 시작할까요? 식탁 3곳 · 5명 (경로)" + 시작 / 취소.
+   - `tables`가 오면 그 식탁·인원 (temi에 없는 식탁이면 `rejected`, `code: UNKNOWN_TABLE`).
+   - `count`만 오면 temi에 저장된 식탁 설정을 씁니다. 식탁이 1곳이면 그 인원 = count, 여러 곳이면 그대로 두고 합계가 다르면 확인 창에서 강조(−/+로 수정). 저장된 설정이 없으면 `rejected`(`NO_TABLE_PLAN`, "식탁 설정이 없어요").
+   - 이미 배식 중이면 `rejected`(`BUSY`).
+2. `progress` `waiting_confirm` (`detail.tables`, `total`, `requested_count`)
+3. 선생님이 **시작** → 식탁마다 `progress` `serving`. **취소** → `result` `rejected`("선생님이 취소함", `CANCELED`).
+4. 끝나면 `result`:
+   ```json
+   {"type": "result", "id": "…", "status": "completed",
+    "detail": {"message": "배식 완료 4/5명 (건너뛴 식탁: 식탁2)", "served_total": 4, "total": 5,
+               "tables": [{"name": "식탁1", "count": 3, "served": 3, "skipped": false},
+                          {"name": "식탁2", "count": 2, "served": 1, "skipped": true}]}}
+   ```
+   멈춤 버튼·응급·화면 이탈·`stop` 명령이면 `failed`(`STOPPED`, 받은 수 포함).
+- '가까운 친구에게' 방식은 명령으로 열지 않습니다(temi 메뉴에서 직접 고를 때만).
 
 ### ping / pong
 

@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS robot_jobs (
     detail TEXT,
     created_at TEXT NOT NULL,
     acked_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    progress TEXT                     -- 최신 progress JSON {status, detail, at} (배식 등 오래 걸리는 동작)
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_device_status ON robot_jobs(device_id, status);
 
@@ -99,6 +100,10 @@ class SQLiteRepository:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(SCHEMA)
+            # 이전 DB 이어 쓰기: progress 열 추가 (2026-12-08)
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(robot_jobs)").fetchall()}
+            if "progress" not in cols:
+                self._conn.execute("ALTER TABLE robot_jobs ADD COLUMN progress TEXT")
             self._conn.commit()
 
     def _ts(self) -> str:
@@ -249,7 +254,19 @@ class SQLiteRepository:
     def _job_out(r: Row) -> Row:
         r["args"] = json.loads(r["args"])
         r["detail"] = json.loads(r["detail"]) if r.get("detail") else None
+        r["progress"] = json.loads(r["progress"]) if r.get("progress") else None
         return r
+
+    def update_job_progress(self, job_id: str, status: str, detail: dict | None) -> Row | None:
+        p = json.dumps({"status": status, "detail": detail, "at": self._ts()}, ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE robot_jobs SET progress = ?, status = CASE WHEN status = 'sent' THEN 'acked' ELSE status END, "
+                "acked_at = COALESCE(acked_at, ?) WHERE id = ? AND status IN ('sent', 'acked')",
+                (p, self._ts(), job_id))
+            self._conn.commit()
+            changed = cur.rowcount
+        return self.get_job(job_id) if changed else None
 
     def add_job(self, job_id: str, device_id: str, action: str, args: dict, source_mode: str) -> Row:
         self._exec("INSERT INTO robot_jobs (id, device_id, action, args, source_mode, status, created_at) "

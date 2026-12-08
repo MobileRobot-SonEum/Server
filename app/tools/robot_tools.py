@@ -64,10 +64,18 @@ async def _start_game(args: dict, ctx: ToolContext) -> ToolResult:
     return _from_exec(await ctx.executor.start_game(name))
 
 
+MAX_PER_DELIVERY = 30
+WAIT_CONFIRM_NOTE = "temi 화면에 배식 확인 창을 띄웠습니다. 선생님이 temi 화면에서 '시작'을 눌러야 출발합니다."
+
+
 async def _start_delivery(args: dict, ctx: ToolContext) -> ToolResult:
+    """배식: 종류 + 인원(count 총 인원 / tables 식탁별 / targets 반·아이 명단). temi는 확인 창을 띄우고 선생님이 시작한다."""
     kind = args["kind"]
-    targets = [t.strip() for t in args["targets"] if t.strip()]
-    # 대상은 아이 이름 또는 반 이름. 확인되지 않은 대상이 있으면 배부를 시작하지 않는다.
+    targets = [t.strip() for t in args.get("targets") or [] if isinstance(t, str) and t.strip()]
+    count = args.get("count")
+    raw_tables = args.get("tables") or []
+
+    # 대상(반·아이)은 알레르기 확인용. 확인되지 않은 대상이 있으면 시작하지 않는다.
     children: list[dict] = []
     unknown: list[str] = []
     for t in targets:
@@ -80,15 +88,49 @@ async def _start_delivery(args: dict, ctx: ToolContext) -> ToolResult:
     if unknown:
         return ToolResult(ok=False, error=f"확인되지 않은 배부 대상: {', '.join(unknown)} (아이 이름이나 반 이름을 쓰세요)")
 
-    r = await ctx.executor.start_delivery(kind, targets)
+    if count is not None and not 1 <= count <= MAX_PER_DELIVERY:
+        return ToolResult(ok=False, error=f"count는 1~{MAX_PER_DELIVERY}명이어야 합니다: {count}")
+    tables: list[dict] = []
+    seen: set[str] = set()
+    for t in raw_tables:
+        name = str(t.get("name", "")).strip()
+        n = t.get("count")
+        if not 1 <= n <= MAX_PER_DELIVERY:
+            return ToolResult(ok=False, error=f"식탁 '{name}'의 인원은 1~{MAX_PER_DELIVERY}명이어야 합니다: {n}")
+        place = ctx.data.place(name)  # 장소 대응표(별칭 포함)에 있으면 temi 저장 이름으로
+        label, temi_name = (place.name, place.temi) if place else (name, name)
+        if temi_name.lower() in seen:
+            return ToolResult(ok=False, error=f"같은 식탁이 두 번 있습니다: {label}",
+                              ask_teacher=f"'{label}'이(가) 두 번 나왔어요. 식탁별 인원을 다시 알려 주세요.")
+        seen.add(temi_name.lower())
+        tables.append({"name": label, "location": temi_name, "count": n})
+
+    if tables and count is not None and sum(t["count"] for t in tables) != count:
+        total = sum(t["count"] for t in tables)
+        q = f"총 {count}명이라고 하셨는데 식탁별 인원을 더하면 {total}명이에요. 어느 쪽으로 할까요?"
+        return ToolResult(ok=False, error=q, ask_teacher=q)
+    from_roster = False
+    if count is None and not tables:
+        if children:
+            count, from_roster = len(children), True  # 반·아이 이름만 있으면 명단 인원
+        else:
+            q = "몇 명에게 나눠 줄까요? 총 인원이나 식탁별 인원을 알려 주세요."
+            return ToolResult(ok=False, error="인원(count 또는 tables)이 없습니다", ask_teacher=q)
+
+    r = await ctx.executor.start_delivery(kind, targets, count=count, tables=tables or None)
     if not r.ok:
         return _from_exec(r)
-    allergy_notes = [
-        {"name": c["name"], "allergies": c["allergies"]} for c in children if c.get("allergies")
-    ]
     data = dict(r.detail)
-    data["children"] = [c["name"] for c in children]
-    data["allergy_notes"] = allergy_notes  # 배부 전에 교사가 확인해야 할 알레르기
+    data["note"] = WAIT_CONFIRM_NOTE
+    data["count"] = sum(t["count"] for t in tables) if tables else count
+    if from_roster:
+        data["count_from"] = "반 명단"
+    if tables:
+        data["tables"] = [{"name": t["name"], "count": t["count"]} for t in tables]  # temi 이름은 LLM에 보이지 않음
+    if children:
+        data["children"] = [c["name"] for c in children]
+        data["allergy_notes"] = [  # 배부 전에 교사가 확인해야 할 알레르기
+            {"name": c["name"], "allergies": c["allergies"]} for c in children if c.get("allergies")]
     return ToolResult(ok=True, data=data)
 
 
@@ -126,15 +168,30 @@ def register_robot_tools(reg: ToolRegistry, data: StaticData) -> None:
     ))
     reg.register(Tool(
         name="start_delivery",
-        description="식판(meal) 또는 간식(snack) 배부를 시작한다. targets는 아이 이름이나 반 이름 목록. 결과의 allergy_notes를 교사에게 꼭 알린다.",
+        description=("식판(meal) 또는 간식(snack) 배식을 준비한다. temi가 식탁을 순서대로 돈다. "
+                     "인원은 count(총 인원) 또는 tables(식탁별 인원) 중 하나로 넣는다. targets(반·아이 이름)는 알레르기 확인용이며 "
+                     "인원이 없으면 명단 인원으로 채운다. temi 화면에 확인 창이 뜨고 선생님이 '시작'을 눌러야 출발한다. "
+                     "결과의 allergy_notes를 교사에게 꼭 알린다."),
         input_schema={
             "type": "object",
             "properties": {
                 "kind": {"type": "string", "enum": ["meal", "snack"], "description": "meal=식판, snack=간식"},
+                "count": {"type": "integer", "description": "총 인원 (1~30). 예: '총 5명' → 5"},
+                "tables": {
+                    "type": "array", "minItems": 1,
+                    "description": "식탁별 인원. 예: '식탁1에 3명, 식탁2에 2명' → [{name: 식탁1, count: 3}, {name: 식탁2, count: 2}]",
+                    "items": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string", "minLength": 1, "description": "식탁(장소) 이름"},
+                                       "count": {"type": "integer", "description": "그 식탁 인원 (1~30)"}},
+                        "required": ["name", "count"],
+                        "additionalProperties": False,
+                    },
+                },
                 "targets": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                            "description": "아이 이름 또는 반 이름"},
+                            "description": "반 이름 또는 아이 이름 (알레르기 확인용, 선택)"},
             },
-            "required": ["kind", "targets"],
+            "required": ["kind"],
             "additionalProperties": False,
         },
         allowed_modes=TEACHER_ONLY,

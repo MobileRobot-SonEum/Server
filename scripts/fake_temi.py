@@ -42,6 +42,7 @@ class FakeTemi:
         self.ping_interval_s = ping_interval_s
         self.locations = LOCATIONS if locations is None else locations
         self.received: list[dict] = []  # 받은 command (테스트 확인용)
+        self.progress: list[tuple[str, str]] = []  # 보낸 progress (id, status)
         self.welcome: dict | None = None
         self.ws = None
         self.connected = asyncio.Event()
@@ -108,6 +109,8 @@ class FakeTemi:
         action = cmd.get("action")
         if action in self.reject:
             status, detail = "rejected", {"message": "지금은 할 수 없어요 (시험용 거부)"}
+        elif action == "start_delivery" and action not in self.fail:
+            status, detail = await self._deliver(cmd)
         else:
             await asyncio.sleep(0 if action == "stop" else self.delay_s)
             if action in self.fail:
@@ -120,6 +123,27 @@ class FakeTemi:
             log.info("결과 보냄 id=%s %s", cmd["id"], status)
         except ConnectionClosed:
             log.warning("결과를 보내기 전에 연결이 끊김 id=%s", cmd["id"])
+
+    async def _deliver(self, cmd: dict) -> tuple[str, dict]:
+        """배식 흉내: 확인 대기 → (선생님이 바로 시작했다고 치고) 식탁마다 serving → completed"""
+        args = cmd.get("args") or {}
+        tables = args.get("tables") or [{"name": "식탁1", "location": "식탁1", "count": args.get("count") or 1}]
+        step = self.delay_s / (len(tables) + 1)
+        await self._progress(cmd, "waiting_confirm", {"tables": len(tables), "total": sum(t["count"] for t in tables)})
+        await asyncio.sleep(step)
+        served = 0
+        for i, t in enumerate(tables):
+            await self._progress(cmd, "serving", {"index": i, "tables": len(tables), "table": t.get("location"),
+                                                 "served_total": served, "total": sum(x["count"] for x in tables)})
+            await asyncio.sleep(step)
+            served += t["count"]
+        return "completed", {"message": f"배식 완료 {served}/{served}명 (가짜 temi)", "served_total": served,
+                             "total": served, "tables": [{"name": t.get("location"), "count": t["count"],
+                                                          "served": t["count"], "skipped": False} for t in tables]}
+
+    async def _progress(self, cmd: dict, status: str, detail: dict) -> None:
+        self.progress.append((cmd["id"], status))
+        await self._send({"type": "progress", "id": cmd["id"], "status": status, "detail": detail})
 
     async def close(self) -> None:
         if self.ws is not None:

@@ -124,7 +124,10 @@ def match_arg(actual: Any, spec: Any, today: str) -> bool:
             return actual in options
         return actual == spec
     if isinstance(spec, list):
-        return isinstance(actual, list) and sorted(map(str, actual)) == sorted(map(str, spec))
+        # 목록은 순서 무관. 객체 목록(예: 배식 tables)은 키 순서와 상관없이 비교
+        def norm(x):
+            return json.dumps(x, ensure_ascii=False, sort_keys=True) if isinstance(x, dict) else str(x)
+        return isinstance(actual, list) and sorted(map(norm, actual)) == sorted(map(norm, spec))
     if isinstance(spec, str):
         return isinstance(actual, str) and actual.strip() == spec.replace("{today}", today)
     return actual == spec

@@ -417,3 +417,22 @@ def test_health_reports_missing_locations(live):
         assert temi.received == []
         await stop_temi(temi, task)
     asyncio.run(scenario())
+
+
+def test_delivery_progress_end_to_end(live):
+    async def scenario():
+        temi, task = await start_temi(live, delay_s=0.6)
+        live.teacher_llm.script += [tools_reply(call("start_delivery", kind="snack",
+                                                     tables=[{"name": "식당", "count": 2}, {"name": "놀이방", "count": 1}])),
+                                    text_reply("temi 화면에서 시작을 눌러 주세요")]
+        async with httpx.AsyncClient(base_url=live.http) as client:
+            body = (await client.post("/agent/teacher", json={"instruction": "식당 2명 놀이방 1명 간식"},
+                                      headers={"X-API-Key": TEACHER_KEY})).json()
+            assert body["status"] == "completed"
+            step = next(s for s in body["trace"] if s["type"] == "tool")
+            job_id = step["result"]["job_id"]
+            job = await wait_job(client, job_id, {"completed"})
+            assert job["detail"]["served_total"] == 3 and job["progress"]["status"] == "serving"
+        assert [s for _, s in temi.progress] == ["waiting_confirm", "serving", "serving"]
+        await stop_temi(temi, task)
+    asyncio.run(scenario())

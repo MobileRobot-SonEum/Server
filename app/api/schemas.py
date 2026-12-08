@@ -165,6 +165,8 @@ class RobotJobOut(BaseModel):
     created_at: str
     acked_at: str | None
     finished_at: str | None
+    # 최신 중간 상태 {status, detail, at} (배식: waiting_confirm → serving). 없으면 null
+    progress: dict[str, Any] | None = None
 
 
 class TemiDeviceOut(BaseModel):

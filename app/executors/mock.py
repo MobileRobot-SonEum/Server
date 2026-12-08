@@ -64,8 +64,9 @@ class MockRobotExecutor:
             return f
         return ExecResult(ok=True, detail={"spoken": text, "at": self.current_location})
 
-    async def start_delivery(self, kind: str, targets: list[str]) -> ExecResult:
-        self.calls.append(("start_delivery", {"kind": kind, "targets": targets}))
+    async def start_delivery(self, kind: str, targets: list[str], count: int | None = None,
+                             tables: list[dict] | None = None) -> ExecResult:
+        self.calls.append(("start_delivery", {"kind": kind, "targets": targets, "count": count, "tables": tables}))
         if (f := self._injected_failure("start_delivery")):
             return f
         return ExecResult(ok=True, detail={"kind": kind, "targets": targets, "status": "started"})

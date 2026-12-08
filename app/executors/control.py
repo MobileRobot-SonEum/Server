@@ -69,6 +69,15 @@ class ControlExecutor:
                     ask_teacher=f"temi에 '{place.name}' 위치가 저장돼 있지 않아요(temi 저장 이름 '{place.temi}'). "
                                 "temi에서 그 이름으로 위치를 저장하거나 다른 장소를 알려 주세요.")
             args = {"location": place.temi}
+        if action == "start_delivery" and args.get("tables"):
+            saved = self.hub.saved_locations(device)
+            if saved is not None:
+                missing = [t["name"] for t in args["tables"] if t["location"].strip().lower() not in saved]
+                if missing:
+                    return ExecResult(
+                        ok=False, error=f"temi에 저장되지 않은 식탁: {', '.join(missing)}",
+                        ask_teacher=f"temi에 {', '.join(missing)} 위치가 저장돼 있지 않아요. "
+                                    "temi에 식탁 위치를 저장했는지 확인하거나 다른 식탁을 알려 주세요.")
         try:
             job = await self.hub.send_command(device, action, args, source_mode=self.mode)
         except TemiNotConnected as e:
@@ -90,8 +99,17 @@ class ControlExecutor:
     async def speak(self, text: str) -> ExecResult:
         return await self._run("speak", {"text": text})
 
-    async def start_delivery(self, kind: str, targets: list[str]) -> ExecResult:
-        return await self._run("start_delivery", {"kind": kind, "targets": targets})
+    async def start_delivery(self, kind: str, targets: list[str], count: int | None = None,
+                             tables: list[dict] | None = None) -> ExecResult:
+        """temi에 배식 확인 창을 띄운다. tables는 [{name(한국어), location(temi 저장 이름), count}]"""
+        args: dict = {"kind": kind}
+        if targets:
+            args["targets"] = targets
+        if count is not None:
+            args["count"] = count
+        if tables:
+            args["tables"] = [{"name": t["name"], "location": t["location"], "count": t["count"]} for t in tables]
+        return await self._run("start_delivery", args)
 
     async def start_game(self, name: str) -> ExecResult:
         return await self._run("start_game", {"name": name})

@@ -6,6 +6,7 @@ temi가 서버로 WebSocket(/ws/temi)을 열고, 서버는 그 연결로 명령�
 명령 흐름 (docs/control_protocol.md)
   서버 → temi : {"type": "command", "id", "action", "args", "timeout_s"}
   temi → 서버 : {"type": "ack", "id"}                      (받자마자)
+  temi → 서버 : {"type": "progress", "id", "status", "detail"} (오래 걸리는 동작의 중간 상태, 예: 배식 waiting_confirm·serving)
   temi → 서버 : {"type": "result", "id", "status", "detail"} (완료·실패·거부)
 send_command는 ack까지만 기다리고(기본 5초) 바로 돌아간다. 완료 결과는 나중에 robot_jobs에 기록된다.
 
@@ -36,8 +37,10 @@ PROTOCOL_VERSION = 1
 ACTIONS = ("go_to", "speak", "start_game", "start_delivery", "stop")
 # 동작별 완료 대기 상한(초). temi에도 command.timeout_s로 알려 준다.
 ACTION_TIMEOUTS: dict[str, float] = {
-    "go_to": 120.0, "speak": 30.0, "start_game": 30.0, "start_delivery": 600.0, "stop": 10.0,
+    "go_to": 120.0, "speak": 30.0, "start_game": 30.0, "start_delivery": 900.0, "stop": 10.0,
 }
+# progress를 받으면 결과 대기 시간을 이만큼 다시 늘린다 (배식처럼 선생님 확인·여러 식탁으로 길어지는 동작)
+PROGRESS_EXTENDS = ("start_delivery",)
 RESULT_STATUSES = ("completed", "failed", "rejected")
 OPEN_STATUSES = ("sent", "acked")
 
@@ -101,6 +104,8 @@ class TemiHub:
         self._last_stop: dict[str, int] = {}
         self._last_stop_all = 0
         self._runs: set[AgentRun] = set()
+        # 작업별 결과 대기 마감(monotonic). progress가 오면 늘어난다
+        self._deadlines: dict[str, float] = {}
         self._tasks: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------ 연결
@@ -148,6 +153,14 @@ class TemiHub:
                  "app_version": c.info.get("app_version")} for c in self._conns.values()]
 
     # ------------------------------------------------------------ 장소
+    def saved_locations(self, device_id: str) -> set[str] | None:
+        """temi가 hello로 알려 준 저장 위치(소문자). 모르면 None"""
+        conn = self._conns.get(device_id)
+        if conn is None or conn.locations_missing is None:
+            return None
+        locs = conn.info.get("locations")
+        return {str(x).strip().lower() for x in locs} if isinstance(locs, list) else None
+
     def locations_missing(self, device_id: str) -> list[Place] | None:
         """그 temi에 저장되지 않은 장소 (대응표 기준). 모르면 None"""
         conn = self._conns.get(device_id)
@@ -252,15 +265,24 @@ class TemiHub:
         finally:
             conn.pending_acks.pop(job_id, None)
         job = self.repo.update_job(job_id, "acked", acked=True, only_if=("sent",)) or self.repo.get_job(job_id)
-        self._spawn(self._expire(job_id, timeout_s + self.result_grace_s))
+        self._deadlines[job_id] = time.monotonic() + timeout_s + self.result_grace_s
+        self._spawn(self._expire(job_id))
         return job  # type: ignore[return-value]
 
-    async def _expire(self, job_id: str, after_s: float) -> None:
-        await asyncio.sleep(after_s)
-        job = self.repo.update_job(job_id, "timeout", {"message": f"{after_s:g}초 안에 결과 없음"}, finished=True,
-                                   only_if=("acked",))
-        if job and job["status"] == "timeout":
-            log.warning("temi 작업 %s(%s) 결과 시간 초과", job_id, job["action"])
+    async def _expire(self, job_id: str) -> None:
+        """마감까지 기다렸다가 결과가 없으면 timeout. progress로 마감이 늘면 더 기다린다."""
+        try:
+            while True:
+                remaining = self._deadlines.get(job_id, 0) - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(remaining)
+            job = self.repo.update_job(job_id, "timeout", {"message": "제한 시간 안에 결과 없음"}, finished=True,
+                                       only_if=("acked",))
+            if job and job["status"] == "timeout":
+                log.warning("temi 작업 %s(%s) 결과 시간 초과", job_id, job["action"])
+        finally:
+            self._deadlines.pop(job_id, None)
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -291,6 +313,8 @@ class TemiHub:
                 self.repo.update_job(mid, "acked", acked=True, only_if=("ack_timeout",))
         elif mtype == "result":
             await self._on_result(conn, mid, msg)
+        elif mtype == "progress":
+            await self._on_progress(conn, mid, msg)
         elif mtype == "ping":
             await conn.send({"type": "pong", "id": mid})
         elif mtype == "pong":
@@ -321,6 +345,27 @@ class TemiHub:
         # 시간 초과로 표시된 뒤에 온 결과도 기록한다 (실제 결과가 더 정확)
         self.repo.update_job(mid, status, detail, finished=True, only_if=("sent", "acked", "timeout", "ack_timeout"))
         log.info("temi 작업 %s(%s) %s", mid, job["action"], status)
+
+    async def _on_progress(self, conn: TemiConnection, mid: str, msg: dict) -> None:
+        status = msg.get("status")
+        if not isinstance(status, str) or not status or len(status) > 40:
+            await self._error(conn, mid, "progress.status는 짧은 문자열이어야 합니다")
+            return
+        job = self.repo.get_job(mid)
+        if job is None or job["device_id"] != conn.device_id:
+            await self._error(conn, mid, "알 수 없는 작업 id")
+            return
+        fut = conn.pending_acks.get(mid)
+        if fut is not None and not fut.done():  # ack 없이 progress가 먼저 오면 ack로도 처리
+            fut.set_result(True)
+        detail = msg.get("detail") if isinstance(msg.get("detail"), dict) else None
+        updated = self.repo.update_job_progress(mid, status, detail)
+        if updated is None:
+            return  # 이미 끝난 작업
+        if job["action"] in PROGRESS_EXTENDS and mid in self._deadlines:
+            timeout_s = self.action_timeouts.get(job["action"], 60.0)
+            self._deadlines[mid] = max(self._deadlines[mid], time.monotonic() + timeout_s + self.result_grace_s)
+        log.info("temi 작업 %s(%s) 진행: %s", mid, job["action"], status)
 
     @staticmethod
     async def _error(conn: TemiConnection, mid: str | None, message: str) -> None:

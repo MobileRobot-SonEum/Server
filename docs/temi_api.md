@@ -171,7 +171,7 @@ temi 화면에서 교사가 지시하는 기능. 헤더 `X-API-Key: <TEMI_TEACHE
 | --- | --- | --- |
 | 교사 지시 | `POST /agent/teacher` | 응답 형식은 교사 앱과 같음. 지시 하나 최대 60초 → 읽기 타임아웃 75초 권장 |
 | 정지 | `POST /robot/stop` `{"device_id": "temi-classroom-1"}` | LLM 미경유. 생략하면 연결된 모든 temi. 작업 기록 `source_mode=temi_teacher` |
-| 로봇 작업 상태 | `GET /robot/jobs?device_id=…&limit=…`, `GET /robot/jobs/{job_id}` | 상태: sent → acked → completed / failed / rejected / ack_timeout / timeout / disconnected |
+| 로봇 작업 상태 | `GET /robot/jobs?device_id=…&limit=…`, `GET /robot/jobs/{job_id}` | 상태: sent → acked → completed / failed / rejected / ack_timeout / timeout / disconnected. 배식은 `progress: {status: waiting_confirm/serving, detail, at}`도 봄 |
 
 ### POST /agent/teacher
 
